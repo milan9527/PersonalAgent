@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "list_capabilities",
-      "description": "列出本账号已启用的 AgentCore 内置工具、自定义工具和自定义技能，含技能版本和来源。",
+      "description": "列出本账号已启用的基本工具、AgentCore 内置工具、其他自定义工具和技能，含技能版本和来源。",
       "parameters": {
         "type": "object",
         "properties": {},

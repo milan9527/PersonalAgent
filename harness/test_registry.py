@@ -12,12 +12,37 @@ from harness.runtime import Runtime
 
 
 class Registry(unittest.TestCase):
+    def test_existing_choices_override_basic_defaults_without_rewriting_preferences(self):
+        expected = {"list_documents", "search_documents", "read_document", "save_document",
+                    "create_office_file", "create_artifact", "recall_memories", "save_memory",
+                    "update_memory", "forget_memory"}
+        with tempfile.TemporaryDirectory() as directory:
+            account = Path(directory)
+            settings = account / "extensions.json"
+            previous = {
+                "read_document":{"installed":True, "enabled":False},
+                "forget_memory":{"installed":False, "enabled":False},
+                "save_document":{"installed":True, "enabled":True, "defaults":{"title":"笔记.md"}},
+                "aws-context":{"installed":True, "enabled":True},
+            }
+            settings.write_text(json.dumps(previous))
+            rows = registry.manage(account, "extensions.list", {})["items"]
+            self.assertEqual({r["name"] for r in rows if r["basic"]}, expected)
+            enabled = registry.snapshot(account)
+            self.assertEqual(set(enabled["tools"]), set(registry.CORE) | (expected - {"read_document", "forget_memory"}))
+            self.assertEqual(enabled["tools"]["save_document"]["defaults"], {"title":"笔记.md"})
+            self.assertEqual(set(enabled["skills"]), {"aws-context"})
+            self.assertEqual(json.loads(settings.read_text()), previous)
+            registry.manage(account, "extensions.change", {"id":"read_document", "op":"enable"})
+            registry.manage(account, "extensions.change", {"id":"forget_memory", "op":"install"})
+            self.assertEqual(set(registry.snapshot(account)["tools"]), set(registry.CORE) | expected)
+
     def test_older_client_cannot_install_the_catalog_by_sending_starter_flag(self):
         with tempfile.TemporaryDirectory() as directory, patch("harness.runtime.STATE", Path(directory)):
             handler = Mock()
             Runtime.execute(handler, {"starterExtensions":True}, "extensions.list", (), "actor", "session")
             rows = handler.send_json.call_args.args[1]["items"]
-            self.assertEqual({r["name"] for r in rows if r["installed"]}, set(registry.CORE))
+            self.assertEqual({r["name"] for r in rows if r["installed"]}, set(registry.CORE) | set(registry.BASIC))
             self.assertTrue(all(r["origin"] == ("agentcore" if r["name"] in registry.CORE else "custom") for r in rows))
 
     def test_stock_skill_installs_adapters_and_honors_individual_choices(self):
@@ -67,7 +92,7 @@ class Registry(unittest.TestCase):
                 agent.selected_attachment(prompt,data/"someone-else")
             self.assertEqual(agent.selected_attachment("一般问题",data),"一般问题")
 
-    def test_model_sees_four_builtins_and_only_enabled_extensions(self):
+    def test_model_sees_builtin_basic_and_enabled_optional_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             (root/"agenda.json").write_text("[]")
@@ -80,17 +105,16 @@ class Registry(unittest.TestCase):
                     tools[t.name]=t.parameters.required;
                   }}});
                   console.log(JSON.stringify(tools));"""
-                env={**os.environ,"PERSONAL_ASSISTANT_TURN":tmp,"PERSONAL_DOCUMENT_DIR":tmp,"ENABLE_BROWSER":"1"}
+                env={**os.environ,"PERSONAL_ASSISTANT_TURN":tmp,"PERSONAL_DOCUMENT_DIR":tmp,"ENABLE_BROWSER":"1","MEMORY_ID":"test-memory"}
                 return json.loads(subprocess.check_output(["node","--input-type=module","-e",script],env=env))
-            self.assertEqual(set(registered()),set(registry.CORE))
+            self.assertEqual(set(registered()),set(registry.CORE) | set(registry.BASIC))
             registry.manage(root/"account","extensions.change",{"id":"read_skill","op":"install"})
             self.assertIn("read_skill",registered())
-            for name in ("aws-context","save_document"):
-                registry.manage(root/"account","extensions.change",{"id":name,"op":"install"})
+            registry.manage(root/"account","extensions.change",{"id":"aws-context","op":"install"})
             registry.manage(root/"account","extensions.change",{"id":"save_document","op":"edit",
                 "description":"使用默认标题","defaults":{"title":"文档.md"}})
             schema=registered()
-            self.assertEqual(set(schema),set(registry.CORE)|{"read_skill","skill_aws_context","save_document"})
+            self.assertEqual(set(schema),set(registry.CORE) | set(registry.BASIC) | {"read_skill","skill_aws_context"})
             self.assertEqual(schema["save_document"],["content"])
             registry.manage(root/"account","extensions.change",{"id":"aws-context","op":"uninstall"})
             self.assertNotIn("skill_aws_context",registered())
@@ -100,7 +124,7 @@ class Registry(unittest.TestCase):
         self.assertEqual(json.loads(subprocess.check_output(["node","--input-type=module","-e",source])),registry.CATALOG)
         with tempfile.TemporaryDirectory() as tmp:
             folder=Path(tmp)/"actor"
-            self.assertEqual(set(registry.snapshot(folder)["tools"]),set(registry.CORE))
+            self.assertEqual(set(registry.snapshot(folder)["tools"]),set(registry.CORE) | set(registry.BASIC))
             self.assertEqual(registry.snapshot(folder)["skills"],{})
             def change(name,op,**kw):
                 return registry.manage(folder,"extensions.change",{"id":name,"op":op,**kw})

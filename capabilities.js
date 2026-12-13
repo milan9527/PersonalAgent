@@ -10,9 +10,14 @@ export async function renderCapabilities(panel,feedback,api,isCurrent,initialNam
   let {items}=await request('list');
   if(!isCurrent())return;
   const located=items.find(i=>i.name===initialName);
-  let filter=located?(located.builtin?'core':located.installed?'installed':'available'):'core';
+  function category(item){
+    if(item.basic)return 'basic';
+    if(item.builtin)return 'core';
+    return item.installed?'installed':'available';
+  }
+  let filter=located?category(located):items.some(i=>i.basic)?'basic':'core';
   let busy=false;
-  const labels={core:'AgentCore 内置',installed:'自定义（已安装）',available:'自定义（可安装）'};
+  const labels={basic:'基本工具',core:'AgentCore 内置',installed:'自定义（已安装）',available:'自定义（可安装）'};
   function control(label,onClick){
     const result=element('button',label,'plain');result.type='button';
     result.onclick=async()=>{
@@ -57,20 +62,21 @@ export async function renderCapabilities(panel,feedback,api,isCurrent,initialNam
     panel.replaceChildren();
     const tabs=element('div',undefined,'extension-tabs');
     tabs.setAttribute('role','group');tabs.setAttribute('aria-label','扩展分类');
-    const rows={core:items.filter(i=>i.builtin),installed:items.filter(i=>!i.builtin&&i.installed),available:items.filter(i=>!i.installed)};
+    const rows={basic:[],core:[],installed:[],available:[]};
+    for(const item of items)rows[category(item)].push(item);
     for(const [key,label] of Object.entries(labels)){
       const tab=control(label+' · '+rows[key].length,()=>{filter=key;feedback.textContent='';draw();});
       tab.setAttribute('aria-pressed',String(filter===key));tabs.append(tab);
     }
     panel.append(tabs);
-    if(filter==='available'){
+    if(filter==='basic'){
       const bundles=[
         ['安装对话记忆工具',['save_memory','recall_memories','update_memory','forget_memory']],
         ['安装文件处理工具',['list_documents','search_documents','read_document','save_document','create_office_file','create_artifact']]
       ];
       const group=element('div',undefined,'extension-actions extension-bundles');
       for(const [label,names] of bundles){
-        const missing=rows.available.filter(item=>names.includes(item.name));
+        const missing=rows.basic.filter(item=>!item.installed&&names.includes(item.name));
         if(!missing.length)continue;
         group.append(control(label,async()=>{
           for(const item of missing){
@@ -78,7 +84,7 @@ export async function renderCapabilities(panel,feedback,api,isCurrent,initialNam
             items=result.items;
             if(isCurrent())feedback.textContent='已安装 · '+item.name;
           }
-          if(isCurrent()){filter='installed';draw();}
+          if(isCurrent())draw();
         }));
       }
       if(group.childElementCount)panel.append(group);
@@ -87,9 +93,10 @@ export async function renderCapabilities(panel,feedback,api,isCurrent,initialNam
     for(const item of rows[filter]){
       const card=element('article',undefined,'resource-card extension-card');
       card.dataset.name=item.name;
-      card.append(element('small',item.builtin?'AWS · AgentCore':(item.kind==='skill'?'自定义技能':'自定义工具')+' · '+(!item.installed?'可安装':item.enabled?'已启用':'已停用')),
-        element('strong',item.builtin||item.name),element('p',item.description));
-      if(item.builtin)card.append(element('code',item.name));
+      const label=item.basic?'基本工具':item.kind==='skill'?'自定义技能':'自定义工具';
+      card.append(element('small',item.builtin?'AWS · AgentCore':label+' · '+(!item.installed?'可安装':item.enabled?'已启用':'已停用')),
+        element('strong',item.basic||item.builtin||item.name),element('p',item.description));
+      if(item.builtin||item.basic)card.append(element('code',item.name));
       if(item.source){
         const link=element('a','源版本 '+(item.version||item.revision.slice(0,8)));
         link.href=item.source;link.target='_blank';link.rel='noopener noreferrer';card.append(link);

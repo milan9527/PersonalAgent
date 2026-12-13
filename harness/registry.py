@@ -9,6 +9,11 @@ CATALOG = json.loads((ROOT/"capabilities.json").read_text())
 ITEMS = {row["name"]:(kind,row) for kind,rows in CATALOG.items() for row in rows}
 CORE = {"read_webpage":"Browser", "code_interpreter":"Code Interpreter", "search_web":"Web Search",
         "search_knowledge_base":"Knowledge Base"}
+BASIC = {
+    "list_documents":"列出文件", "search_documents":"搜索文件", "read_document":"阅读文件",
+    "save_document":"保存文档", "create_office_file":"生成 Office 文档", "create_artifact":"制作交互作品",
+    "save_memory":"保存记忆", "recall_memories":"检索记忆", "update_memory":"更正记忆", "forget_memory":"删除记忆",
+}
 
 
 def config(folder):
@@ -19,7 +24,7 @@ def config(folder):
 def entry(name, changes):
     if name in CORE:
         return {"installed":True, "enabled":True}
-    default = False
+    default = name in BASIC
     if name in ("a_stock_quote", "a_stock_kline"):
         skill = changes.get("a-stock-data", {})
         default = skill.get("installed", False) and skill.get("enabled", False)
@@ -37,6 +42,8 @@ def snapshot(folder):
             enabled[kind][name] = {k:v for k,v in item.items() if k not in ("installed","enabled")}
             if name in CORE:
                 enabled[kind][name]["builtin"] = CORE[name]
+            elif name in BASIC:
+                enabled[kind][name]["basic"] = BASIC[name]
     return enabled
 
 
@@ -47,6 +54,7 @@ def listing(changes):
         row.pop("content",None)
         row["kind"] = "skill" if kind=="skills" else "tool"
         row["builtin"] = CORE.get(name,"")
+        row["basic"] = BASIC.get(name,"")
         row["origin"] = "agentcore" if name in CORE else "custom"
         rows.append(row)
     return {"items":rows}

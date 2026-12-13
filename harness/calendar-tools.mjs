@@ -50,7 +50,7 @@ function configure(ctx, dir, docs, browser) {
     const options = profile?.tools[name] || {};
     const defaults = options.defaults || {};
     description = options.description || description;
-    if (!skillName) activeTools.push({name,description,origin:options.builtin?'agentcore':'custom'});
+    if (!skillName) activeTools.push({name,description,origin:options.builtin?'agentcore':'custom',basic:options.basic || ''});
     const definition = {
       name, description, parameters: { type: 'object', properties, required:required.filter(k=>!Object.hasOwn(defaults,k)), additionalProperties: false },
       output: {
@@ -87,7 +87,7 @@ function configure(ctx, dir, docs, browser) {
     const registerExtension = (name, description, properties, required) => {
       return tool(name, description, properties, required, args => callExtension(name,args));
     };
-    tool('list_capabilities','列出本账号已启用的 AgentCore 内置工具、自定义工具和自定义技能，含技能版本和来源。',{},[],()=>({tools:activeTools,skills:activeSkills}));
+    tool('list_capabilities','列出本账号已启用的基本工具、AgentCore 内置工具、其他自定义工具和技能，含技能版本和来源。',{},[],()=>({tools:activeTools,skills:activeSkills}));
     registerExtension('aws_agentic','调用 AWS Agentic AI。guide 加载 AgentCore 服务技能，status 实时查询本应用 Runtime 默认端点、在线版本和 Memory 状态。',{
       action:{type:'string',enum:['guide','status']},
       topic:{type:'string',enum:['overview','runtime','memory','browser','code-interpreter','gateway','identity','observability','registry','evaluations'],description:'guide 模式使用的服务主题'}

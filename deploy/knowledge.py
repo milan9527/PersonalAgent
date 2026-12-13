@@ -6,7 +6,8 @@ from botocore.exceptions import ClientError
 GUIDE = """个人助理使用指南 / Personal assistant workspace guide
 资料回执：在「我的文件」上传 Word、Excel、PowerPoint 或带文字层的 PDF。单个文件上限为 20 MiB。
 选择「在对话中使用」可让助理查阅该文件。下载保留原始文件格式。用户的私人文件和记忆均按账号隔离。
-工具与技能页面中可管理可选扩展。内置 Browser、Code Interpreter、Web Search 和 Knowledge Base 始终可用。
+在「工具与技能 → 基本工具」中，默认启用文件的列出、搜索、阅读、保存、Office 文档与交互作品生成，以及记忆的保存、检索、更正和删除。已有账号保留主动停用或卸载的选择。
+内置 Browser、Code Interpreter、Web Search 和 Knowledge Base 始终可用。
 The file upload limit is 20 MiB per file. Open My Files to upload a document, then choose Use in conversation.
 """
 

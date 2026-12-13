@@ -83,7 +83,9 @@ python deploy/aws.py --region us-east-1 --apply \
 
 ## 工具与技能
 
-登录后打开「工具与技能」。新账号起始启用四项 AWS 能力：AgentCore Browser、Code Interpreter、Web Search，以及通过 AgentCore Gateway 原生连接器访问的 Bedrock Managed Knowledge Base。知识库索引本应用独立 S3 数据源中的共享使用指南，用户私人文件保存在各自的 EFS 工作区。安装可选工具后可编辑模型描述及默认入参；安装技能后可编辑其主 SKILL.md 全文。可停用、卸载、重新安装或恢复分发的原版。卸载会移除账号自定义内容。其他工具和技能均归为自定义扩展，按账号安装。Runtime 镜像内的技能文件是扩展目录的分发模板。账号的安装、停用及编辑记录保存在 EFS 的 `/mnt/personal/<账号 UUID>/extensions.json`。每一轮对话按当前账号的配置注册工具与技能，包括恢复的旧会话和后台任务。「自定义（可安装）」提供对话记忆和文件处理的一键安装。文件上传下载、记忆的网页管理可直接使用。新账号也可直接选一份自己的文件作为消息附件，向模型提供前 16000 字正文；完整分段阅读和跨文件查找可启用对应工具。
+登录后打开「工具与技能 → 基本工具」可管理默认启用的 10 项工具。文件工具支持列出、搜索、阅读、保存文档，以及生成 Office 文档和交互作品。记忆工具支持保存、检索、更正和删除长期记忆。新账号可直接在对话中使用；已有账号按同一默认值启用，并保留曾经停用、卸载或编辑的选择。每项基本工具均可单独管理。AgentCore Memory 还会从日常对话自动提取偏好、事实和情节。
+
+「AgentCore 内置」包含 Browser、Code Interpreter、Web Search 和通过 AgentCore Gateway 原生连接器访问的 Bedrock Managed Knowledge Base。知识库索引本应用独立 S3 数据源中的共享使用指南，用户私人文件保存在各自的 EFS 工作区。其他自定义工具和技能按账号安装。可编辑工具描述、默认入参及技能的 SKILL.md，也可停用、卸载、重新安装或恢复原版。Runtime 镜像提供技能分发模板，账号设置保存在 EFS 的 `/mnt/personal/<账号 UUID>/extensions.json`。每轮对话按当前配置注册工具与技能，包括已有会话和后台任务。
 
 AWS 产品查询优先使用官方 AWS MCP Server。Runtime 使用自身 IAM 身份通过 SigV4 建立 MCP 会话，向助理开放文档搜索、文档阅读、区域列表、区域可用性和技能读取。扩展目录中的 `aws-context` 与 `amazon-bedrock` 来自 AWS Agent Toolkit。可安装的 `a-stock-data` 版本为 3.10.5，`read_skill` 可以按章节或偏移读取完整指南。启用技能后，问“看 A 股行情”会调用 `skill_a_stock_data`，读取本人账号的指南并通过 `a_stock_quote` 取上证指数、深证成指和创业板指的快照。问个股可查报价，问沪深日、周或月 K 线可通过 `a_stock_kline` 取最近 1 至 120 根。安装技能时会带上这两项行情工具，各账号单独停用或卸载的工具会保留其设置。股票代码带交易所前缀，例如 `sh600519`。休市期间的行情会带上数据源最后更新时间。
 
