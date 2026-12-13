@@ -1,0 +1,132 @@
+"""Account-specific extensions share the same EFS workspace across Runtime sessions."""
+import fcntl
+import json
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+CATALOG = json.loads((ROOT/"capabilities.json").read_text())
+ITEMS = {row["name"]:(kind,row) for kind,rows in CATALOG.items() for row in rows}
+CORE = {"read_webpage":"Browser", "code_interpreter":"Code Interpreter", "search_web":"Web Search",
+        "search_knowledge_base":"Knowledge Base"}
+
+
+def config(folder):
+    path = folder/"extensions.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def entry(name, changes):
+    if name in CORE:
+        return {"installed":True, "enabled":True}
+    default = False
+    if name in ("a_stock_quote", "a_stock_kline"):
+        skill = changes.get("a-stock-data", {})
+        default = skill.get("installed", False) and skill.get("enabled", False)
+    state = {"installed":default, "enabled":default}
+    state.update(changes.get(name,{}))
+    return state
+
+
+def snapshot(folder):
+    changes = config(folder)
+    enabled = {"skills":{}, "tools":{}}
+    for name,(kind,_) in ITEMS.items():
+        item = entry(name,changes)
+        if item["installed"] and item["enabled"]:
+            enabled[kind][name] = {k:v for k,v in item.items() if k not in ("installed","enabled")}
+            if name in CORE:
+                enabled[kind][name]["builtin"] = CORE[name]
+    return enabled
+
+
+def listing(changes):
+    rows = []
+    for name,(kind,base) in ITEMS.items():
+        row = {**base,**entry(name,changes)}
+        row.pop("content",None)
+        row["kind"] = "skill" if kind=="skills" else "tool"
+        row["builtin"] = CORE.get(name,"")
+        row["origin"] = "agentcore" if name in CORE else "custom"
+        rows.append(row)
+    return {"items":rows}
+
+
+def validate(value, scheme):
+    kinds = {"string":str,"integer":int,"number":(float,int),"boolean":bool,"array":list,"object":dict}
+    kind = scheme.get("type")
+    if kind in kinds and (not isinstance(value,kinds[kind]) or type(value) is bool and kind!="boolean"):
+        raise ValueError("默认参数的类型不正确。")
+    if "enum" in scheme and value not in scheme["enum"]:
+        raise ValueError("默认参数超出允许的选项。")
+    if kind in ("integer","number") and (value<scheme.get("minimum",value) or value>scheme.get("maximum",value)):
+        raise ValueError("默认数值超出允许范围。")
+    if kind=="array" and "items" in scheme:
+        for item in value:
+            validate(item,scheme["items"])
+    if kind=="object":
+        for key,item in value.items():
+            props=scheme.get("properties",{})
+            if key not in props and scheme.get("additionalProperties") is False:
+                raise ValueError("对象参数包含未知字段。")
+            validate(item,props.get(key,{}))
+        if any(key not in value for key in scheme.get("required",[])):
+            raise ValueError("对象参数缺少必填字段。")
+
+
+def manage(folder,action,body):
+    if action=="extensions.list":
+        return listing(config(folder))
+    name = body.get("id")
+    if name not in ITEMS:
+        raise ValueError("未找到扩展。")
+    kind,base = ITEMS[name]
+    if action=="extensions.detail":
+        item=entry(name,config(folder))
+        if kind=="skills" and item["installed"]:
+            return {"content":item.get("content") if "content" in item else (ROOT/"skills"/name/"SKILL.md").read_text()}
+        return {}
+    if action!="extensions.change" or name in CORE:
+        raise ValueError("AgentCore 内置工具固定启用。")
+    folder.mkdir(parents=True,exist_ok=True,mode=0o700)
+    with (folder/".extensions.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        changes=config(folder)
+        item=entry(name,changes)
+        op=body.get("op")
+        if op=="install":
+            if not item["installed"]:
+                item={"installed":True,"enabled":True}
+        elif op=="uninstall":
+            item={"installed":False,"enabled":False}
+        elif not item["installed"]:
+            raise ValueError("请先安装扩展。")
+        elif op in ("enable","disable"):
+            item["enabled"]=op=="enable"
+        elif op=="reset":
+            item={"installed":True,"enabled":item["enabled"]}
+        elif op=="edit":
+            desc=body.get("description")
+            if not isinstance(desc,str) or not 0<len(desc.strip())<=2000:
+                raise ValueError("描述须为 1 至 2000 字。")
+            item["description"]=desc.strip()
+            if kind=="skills":
+                content=body.get("content")
+                if not isinstance(content,str) or not content.strip() or len(content.encode())>620000:
+                    raise ValueError("技能正文须在 620 KB 以内。")
+                item["content"]=content
+            else:
+                defaults=body.get("defaults",{})
+                props=base["parameters"]["properties"]
+                if not isinstance(defaults,dict) or defaults.keys()-props.keys() or len(json.dumps(defaults))>10000:
+                    raise ValueError("请使用参数列表中的名称，默认值合计最多 10 KB。")
+                for field,value in defaults.items():
+                    validate(value,props[field])
+                item["defaults"]=defaults
+        else:
+            raise ValueError("未知的扩展操作。")
+        changes[name]=item
+        tmp=folder/".extensions.tmp"
+        tmp.write_text(json.dumps(changes,ensure_ascii=False))
+        os.replace(tmp,folder/"extensions.json")
+        return listing(changes)

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f6f7f3"><title>工作台 · 个人助理</title><link rel="stylesheet" href="/style.css"></head>
+<body data-view="home" class="booting">
+<a class="skip-link" href="#page-title">跳到工作区</a>
+<section id="login" hidden>
+  <div class="login-photo" aria-hidden="true"></div>
+  <div class="login-side"><div class="login-inner">
+    <div class="brand"><span class="brand-icon" aria-hidden="true"><i class="bi bi-layers-fill" aria-hidden="true"></i></span>个人助理</div>
+    <h1>登录工作台</h1><p class="login-desc">使用你的个人助理账号继续。</p>
+    <form id="login-form"><label>账号<input id="username" autocomplete="username" placeholder="输入账号" required></label><label>密码<input id="password" type="password" autocomplete="current-password" placeholder="输入密码" required></label><p id="login-error" class="warning" role="status"></p><button class="primary">登录工作台 <i class="bi bi-arrow-right" aria-hidden="true"></i></button></form>
+    <div class="android-download">
+      <img src="__ANDROID_QR__" width="135" height="135" alt="Android 客户端下载二维码">
+      <div><a class="android-install" href="__ANDROID_APK__" download>下载 Android 客户端</a><p>用手机扫码安装</p></div>
+    </div>
+  </div></div>
+</section>
+<div id="workspace-shell">
+  <aside id="sidebar" aria-label="工作区导航"><div class="sidebar-head"><a href="#home" class="brand"><span class="brand-icon"><i class="bi bi-layers-fill" aria-hidden="true"></i></span>个人助理</a><button id="close-menu" class="icon-button" aria-label="关闭导航"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+    <nav id="main-navigation" aria-label="主导航"><p class="nav-group">工作区</p><button type="button" data-to="home"><i class="bi bi-grid-1x2" aria-hidden="true"></i><span>工作台</span></button><button type="button" data-to="chat" data-online><i class="bi bi-chat-left-text" aria-hidden="true"></i><span>助理对话</span></button><button type="button" data-to="calendar"><i class="bi bi-calendar3" aria-hidden="true"></i><span>日程管理</span></button><button type="button" data-to="activity" data-online><i class="bi bi-clock-history" aria-hidden="true"></i><span>活动记录</span></button><p class="nav-group" data-online>个人空间</p><button type="button" data-to="briefs" data-online><i class="bi bi-sun" aria-hidden="true"></i><span>每日晨报</span></button><button type="button" data-to="projects" data-online><i class="bi bi-folder2" aria-hidden="true"></i><span>项目空间</span></button><button type="button" data-to="goals" data-online><i class="bi bi-bullseye" aria-hidden="true"></i><span>目标与计划</span></button><button type="button" data-to="files" data-online><i class="bi bi-folder2-open" aria-hidden="true"></i><span>我的文件</span></button><button type="button" data-to="memory" data-online><i class="bi bi-journal-bookmark" aria-hidden="true"></i><span>个人记忆</span></button><button type="button" data-to="routines" data-online><i class="bi bi-arrow-repeat" aria-hidden="true"></i><span>后台任务</span></button><p class="nav-group" data-online>连接与能力</p><button type="button" data-to="channels" data-online><i class="bi bi-diagram-3" aria-hidden="true"></i><span>应用连接</span></button><button type="button" data-to="capabilities" data-online><i class="bi bi-sliders2" aria-hidden="true"></i><span>工具与技能</span></button><button type="button" data-to="mail" data-online><i class="bi bi-envelope" aria-hidden="true"></i><span>邮箱与审批</span></button><button type="button" data-to="admin" id="admin-nav" hidden><i class="bi bi-people-fill" aria-hidden="true"></i><span>账号管理</span></button></nav>
+    <div id="account-menu" hidden><span id="avatar" class="avatar"></span><strong id="account-name"></strong><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录"><i class="bi bi-box-arrow-right" aria-hidden="true"></i></button></div>
+  </aside><button id="nav-shade" aria-label="关闭导航" hidden></button>
+  <div class="content"><header class="app-bar"><div class="crumb"><button class="icon-button" id="open-menu" aria-label="打开导航" aria-expanded="false" aria-controls="sidebar"><i class="bi bi-list" aria-hidden="true"></i></button><span>个人工作区</span><i class="bi bi-chevron-right" aria-hidden="true"></i><strong id="breadcrumb">工作台</strong></div><button type="button" id="brief-alert" class="plain" data-to="briefs" hidden>查看新晨报</button><button type="button" id="find-open" class="quick-find"><i class="bi bi-search" aria-hidden="true"></i> 快速查找 <kbd>Ctrl K</kbd></button></header>
+    <main><div id="account-status" role="status" hidden></div>
+    <div class="page-heading"><h1 id="page-title" tabindex="-1">工作台</h1><button type="button" id="quick-add-event" class="plain head-action"><i class="bi bi-plus-lg" aria-hidden="true"></i> 添加日程</button><button id="refresh-resources" class="link" type="button"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> 刷新</button></div>
+    <section id="welcome" aria-label="工作台概览"><div class="hero-copy"><p id="hero-date"></p><h2 id="greeting">欢迎回来</h2><p id="agenda-summary"></p></div>
+    <div class="android-download">
+      <img src="__ANDROID_QR__" width="135" height="135" alt="Android 客户端下载二维码">
+      <div><a class="android-install" href="__ANDROID_APK__" download>下载 Android 客户端</a><p>用手机扫码安装</p></div>
+    </div>
+    </section>
+    <div class="work-grid">
+      <div id="primary-column">
+      <aside id="thread-panel" class="panel" data-online aria-label="历史会话">
+        <div class="section-title"><h2>历史会话</h2><button type="button" class="link" id="reload-threads" aria-label="刷新会话列表"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button></div>
+        <input type="search" id="thread-search" placeholder="搜索会话标题" aria-label="搜索会话标题" maxlength="100">
+        <div id="thread-list"></div><p id="thread-status" role="status"></p><button type="button" class="link" id="more-threads" hidden>更多会话</button>
+      </aside>
+      <section id="assistant" class="panel assistant" hidden>
+        <div class="section-title"><div class="panel-heading"><span class="tile mint"><i class="bi bi-stars" aria-hidden="true"></i></span><h2 id="thread-title">助理对话</h2></div><div class="chat-nav"><button id="show-history" class="link" type="button" data-online><i class="bi bi-clock-history" aria-hidden="true"></i> 历史</button><button type="button" class="link" id="new-chat"><i class="bi bi-plus-lg" aria-hidden="true"></i> 新会话</button></div></div>
+        <button id="older-turns" class="link" type="button" hidden>查看更早消息</button>
+        <div id="chat-output" role="log" aria-live="polite"></div>
+        <p id="chat-status" role="status"></p><form id="chat-form"><label class="sr-only" for="request">发消息给助理</label><div class="composer-box">
+          <textarea id="request" rows="3" required maxlength="12000" placeholder="问个问题，写一份报告，或让助理帮你处理邮件…"></textarea>
+          <label for="access-token">个人访问令牌<input type="password" id="access-token" required autocomplete="off"></label>
+          <div id="chat-attachment" hidden></div><div class="compose-actions"><div><button type="button" id="choose-attachment" class="link" data-online>添加文件</button><input type="file" id="attach-file" hidden><button type="button" id="dictate" class="icon-button" hidden title="语音输入" aria-label="语音输入"><i class="bi bi-mic" aria-hidden="true"></i></button><button type="button" class="link" id="speak" hidden>朗读回复</button></div><button class="primary" id="send-chat">发送 <i class="bi bi-arrow-up-right" aria-hidden="true"></i></button></div>
+        </div><div class="prompts"><button type="button" data-prompt="帮我调研并比较以下选项，标出来源和适用场景：">调研与比较</button><button type="button" data-prompt="帮我起草一份文稿，受众、用途和素材如下：">写作与润色</button><button type="button" data-prompt="帮我分析我的文件，先列出可用文档。">分析文件</button><button type="button" id="chat-inbox" data-online>同步并整理邮件</button></div></form>
+      </section>
+      <section id="personal" class="panel" hidden>
+              <form id="goal-form" hidden><label>我的目标<input id="goal-title" maxlength="240" required></label>
+          <label>具体步骤，每行一项<textarea id="goal-steps" rows="3"></textarea></label><button class="plain">创建目标</button></form>
+        <form id="file-form" hidden><label>上传文件（最大 20 MiB）<input type="file" id="doc-file" required></label><button class="plain">保存到我的文件</button></form>
+        <section id="mail-box" hidden><form id="mail-form"><label>邮箱服务<select id="mail-provider"><option value="qq">QQ 邮箱</option><option value="163">网易 163 · 163.com</option><option value="126">网易 126 邮箱</option><option value="yeah">网易 Yeah 邮箱</option><option value="exmail">腾讯企业邮箱</option><option value="gmail">Gmail</option><option value="microsoft">Hotmail / Outlook.com / Live</option><option value="foxmail">Foxmail</option><option value="yahoo">Yahoo Mail</option><option value="aol">AOL Mail</option><option value="icloud">iCloud Mail</option></select></label><label>邮箱地址<input id="mail-address" type="email" required></label><label>授权码或应用专用密码<input id="mail-password" type="password" autocomplete="off" required></label><button class="plain">连接邮箱</button><small>选择网易邮箱时，先启用 IMAP/SMTP 并生成客户端授权码。</small></form><div id="ms-flow" hidden role="status"></div><details id="ms-admin" hidden><summary>Microsoft 登录配置</summary><form id="ms-app-form"><label>Microsoft 应用客户端 ID<input id="ms-client-id" required maxlength="36"></label><small>在 Microsoft Entra 应用注册中允许个人 Microsoft 账号及公共客户端设备代码流程。委托权限为 User.Read、Mail.Read、Mail.Send。</small><button class="plain">保存客户端 ID</button></form></details><button type="button" id="mail-sync" class="plain">同步最近邮件</button><button id="mail-disconnect" class="link" type="button">断开邮箱</button><details id="calendar-link" hidden><summary>iCloud 日历</summary>
+          <button id="calendar-list" type="button" class="plain">读取我的日历</button><select id="remote-calendar" aria-label="选择 iCloud 日历"></select>
+          <button id="calendar-import" type="button" class="plain">导入未来 30 天供核对</button><select id="publish-event" aria-label="选择已确认日程"></select>
+          <button id="calendar-publish" type="button" class="plain">确认写入所选日历</button></details></section>
+        <section id="memory-controls" hidden><p>普通对话会自动提取偏好、事实和情节。情节在事件结束后整理。</p>
+          <label>记忆类型<select id="memory-kind"><option value="">全部</option><option value="preferences">偏好</option><option value="facts">事实</option><option value="episodes">情节</option></select></label>
+          <details><summary>补充一条记忆</summary><form id="memory-form"><label>类型<select id="memory-save-kind"><option value="facts">事实</option><option value="preferences">偏好</option><option value="episodes">情节</option></select></label><label>记忆内容<input id="memory-text" required maxlength="4000"></label><button class="plain">保存记忆</button></form></details></section>
+        <form id="routine-form" hidden><label>到时间要做什么<input id="routine-prompt" required maxlength="2000"></label>
+        <div class="fields"><label>下次执行时间<input type="datetime-local" id="routine-time" required></label><label>重复<select id="routine-repeat"><option value="0">单次</option><option value="1">每天</option><option value="7">每周</option><option value="email">收到新邮件时（每五分钟检查）</option></select></label></div>
+        <label><input type="checkbox" id="routine-mail">执行时同步已连接邮箱的最近邮件</label><label><input type="checkbox" id="routine-notify">完成后发邮件通知我</label><button class="plain">安排任务</button></form>
+
+              <section id="admin-box" hidden><h2>创建用户</h2><form id="new-user"><label>账号<input name="username" required autocomplete="off"></label><label>初始密码<input name="password" type="password" required minlength="12" autocomplete="new-password"></label><button class="plain">创建账号</button></form></section>
+        <section id="channel-center" hidden></section><button type="button" data-to="mail" id="channel-mail" class="plain" hidden>连接邮箱与审批中心</button>
+        <form id="library-search" hidden><label id="library-search-label" for="library-query">搜索文件</label><div class="library-search-row"><input type="search" id="library-query" maxlength="240" autocomplete="off"><button class="plain">搜索</button><button class="link" type="button" id="clear-library-search">清除</button></div></form>
+        <p id="resource-feedback" role="status"></p><div id="resource-panel"></div>
+      </section>
+            <form id="composer" class="panel">
+        <div class="section-title"><label for="notice">通知原文</label><button class="link" type="button" id="example">填入示例</button></div>
+        <textarea id="notice" rows="5" required maxlength="12000" placeholder="例如：明天下午三点到四点，和设计组评审新版首页。"></textarea>
+        <div class="toolbar"><button class="primary" type="submit">提取日程</button><button type="button" id="manual" class="plain">手动添加</button></div>
+      </form>
+      <div id="message" role="status" aria-live="polite"></div>
+      <section id="review" hidden><h2>待核对</h2><div id="drafts"></div></section>
+
+      </div><aside id="agenda-panel" class="panel agenda"><div class="section-title"><div class="panel-heading"><span class="tile sand"><i class="bi bi-calendar3" aria-hidden="true"></i></span><h2>已确认日程</h2></div><button class="link" type="button" id="download" disabled aria-label="导出 .ics" title="导出 .ics"><i class="bi bi-download" aria-hidden="true"></i></button></div>
+      <div class="week-top"><strong id="week-label"></strong><div><button type="button" class="icon-button" id="prev-week" aria-label="上一周"><i class="bi bi-chevron-left" aria-hidden="true"></i></button><button type="button" class="icon-button" id="next-week" aria-label="下一周"><i class="bi bi-chevron-right" aria-hidden="true"></i></button></div></div>
+      <div id="week-strip" aria-label="选择日期"></div><div class="agenda-filter"><small id="day-label"></small><button type="button" class="link" id="all-events">全部日程</button></div><div id="saved"></div>
+            <div class="settings"><label for="reminder">新日程的默认提醒</label><select id="reminder"><option value="">无提醒</option><option value="5">提前 5 分钟</option><option value="15" selected>提前 15 分钟</option><option value="30">提前 30 分钟</option><option value="60">提前 1 小时</option></select></div>
+
+
+      </aside></div>
+      <section id="shortcuts"><h2>快捷入口</h2><div class="shortcut-grid"><button type="button" class="shortcut" data-online data-to="mail"><span class="tile sand"><i class="bi bi-envelope" aria-hidden="true"></i></span><span><strong>处理邮件与消息</strong><small>同步收件箱、核对外发草稿</small></span><i class="bi bi-arrow-up-right" aria-hidden="true"></i></button><button type="button" class="shortcut" data-to="channels" data-online><span class="tile mint"><i class="bi bi-chat-dots" aria-hidden="true"></i></span><span><strong>应用连接</strong><small>微信、企业微信与飞书</small></span><i class="bi bi-arrow-up-right" aria-hidden="true"></i></button><button type="button" class="shortcut" data-to="capabilities" data-online><span class="tile blue"><i class="bi bi-sliders2" aria-hidden="true"></i></span><span><strong>工具与技能</strong><small>查看助理可以调用的能力</small></span><i class="bi bi-arrow-up-right" aria-hidden="true"></i></button></div></section>
+    </main></div></div>
+  <dialog id="finder" aria-labelledby="find-label"><form method="dialog"><label for="find-input" id="find-label">查找页面、渠道或工具</label><button class="icon-button" aria-label="关闭查找"><i class="bi bi-x-lg" aria-hidden="true"></i></button></form><input id="find-input" type="search" placeholder="输入名称，如「微信」或「日程」" autocomplete="off"><div id="find-results" aria-live="polite"></div></dialog>
+  <dialog id="document-view"><div class="section-title"><h2></h2><div class="toolbar"><button class="plain" data-download>下载原件</button><button class="plain" data-print>打印 / 存为 PDF</button><button class="link" data-close>关闭</button></div></div><article></article></dialog>
+  <template id="draft-template">
+    <form class="panel draft">
+      <blockquote hidden></blockquote>
+      <label>日程名称<input name="title" required maxlength="240" type="text"></label>
+      <div class="fields">
+        <label>开始日期<input name="date" required type="date"></label>
+        <label>结束日期（跨天时填写）<input name="endDate" type="date"></label>
+        <label>开始时间<input name="time" type="time"></label>
+        <label>结束时间<input name="endTime" type="time"></label>
+      </div>
+      <small class="hint"></small><p class="warning" aria-live="polite"></p>
+      <div class="toolbar"><button type="submit" class="primary">确认加入</button><button type="button" class="plain discard">忽略</button></div>
+    </form>
+  </template>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

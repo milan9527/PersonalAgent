@@ -1,0 +1,38 @@
+import unittest
+from contextlib import nullcontext
+from unittest.mock import MagicMock, patch
+from backend import mail
+
+
+class ProviderTest(unittest.TestCase):
+    @patch.dict(mail.os.environ,{"MAIL_SECRET_PREFIX":"fixture"})
+    def test_netease_identification(self):
+        box=MagicMock()
+        box.capabilities=(b"IMAP4rev1",b"ID")
+        box.select.return_value=("OK",[b"0"])
+        with patch.object(mail.imaplib,"IMAP4_SSL",return_value=nullcontext(box)) as dial, patch.object(mail.boto3,"client"):
+            for provider in ("163","126","yeah","qq","exmail","gmail","icloud"):
+                with self.subTest(provider=provider):
+                    box.reset_mock()
+                    mail.connect("fixture",provider,"unit@example.invalid","test")
+                    self.assertEqual(dial.call_args.args[0],mail.HOSTS[provider][0])
+                    box.login.assert_called_once_with("unit@example.invalid","test")
+                    box.select.assert_called_once_with("INBOX",readonly=True)
+                    self.assertEqual(box.xatom.called, provider in ("163","126","yeah"))
+
+    def test_each_provider_uses_its_own_smtp(self):
+        for provider,(_,host) in mail.HOSTS.items():
+            with self.subTest(provider=provider):
+                server=MagicMock()
+                acct={"provider":provider,"address":"unit@example.invalid","password":"test"}
+                with patch.object(mail,"get",return_value=acct), \
+                     patch.object(mail.smtplib,"SMTP_SSL",return_value=nullcontext(server)) as ssl, \
+                     patch.object(mail.smtplib,"SMTP",return_value=nullcontext(server)) as smtp:
+                    mail.send("fixture",{"to":"recipient@example.invalid","id":"fixture","subject":"测试","body":"正文"})
+                    if provider=="icloud":
+                        self.assertEqual(smtp.call_args.args,(host,587))
+                        server.starttls.assert_called_once()
+                    else:
+                        self.assertEqual(ssl.call_args.args,(host,465))
+                    server.login.assert_called_once_with(acct["address"],acct["password"])
+                    self.assertEqual(server.send_message.call_args.args[0]["Subject"],"测试")

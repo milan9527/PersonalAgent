@@ -1,0 +1,271 @@
+// Cordis plugin loaded by the official dsh runtime.
+import { readFileSync, appendFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const runFile = promisify(execFile);
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { conflicts, eventKey, validate } from '../event.js';
+
+export const name = 'personal-calendar';
+export const inject = ['tools'];
+
+const textField = description => ({ type: 'string', description });
+
+async function callExtension(name, args) {
+  const root = process.env.PERSONAL_APP_ROOT;
+  // Reading packaged guides and fetching public quotes need only the standard
+  // library. Skip site initialization on cold VMs; the caller traces the tool.
+  const stdlibOnly = ['read_skill','a_stock_quote','a_stock_kline'].includes(name);
+  const entry = stdlibOnly ? ['-I','-S',join(root,'harness','extensions.py')] : ['-m','harness.extensions'];
+  const {stdout} = await runFile('python',[...entry,name,JSON.stringify(args)],{
+    cwd:root,timeout:65000,maxBuffer:256000
+  });
+  return JSON.parse(stdout);
+}
+
+const skills = JSON.parse(readFileSync(new URL('./skills/catalog.json', import.meta.url), 'utf8'));
+const awsTools = JSON.parse(readFileSync(new URL('./aws-mcp-tools.json', import.meta.url), 'utf8'));
+
+export function capabilityCatalog() {
+  const inventory = [];
+  configure({tools:{register: ({name,description,parameters}) => inventory.push({name,description,parameters})}}, null, true, true);
+  return {tools:inventory, skills};
+}
+
+export function apply(ctx) {
+  configure(ctx, process.env.PERSONAL_ASSISTANT_TURN, process.env.PERSONAL_DOCUMENT_DIR, process.env.ENABLE_BROWSER === '1');
+}
+
+function configure(ctx, dir, docs, browser) {
+  const agenda = dir ? JSON.parse(readFileSync(join(dir, 'agenda.json'), 'utf8')) : [];
+  const profile = dir && docs ? JSON.parse(readFileSync(join(dir, 'extensions.json'), 'utf8')) : null;
+  const activeSkills = profile ? skills.filter(s => Object.hasOwn(profile.skills,s.name)).map(s => ({
+    ...s, origin:'custom', description:profile.skills[s.name].description || s.description
+  })) : skills;
+  const activeTools = [];
+  const drafts = [];
+  function tool(name, description, properties, required, execute, skillName) {
+    if (profile && !skillName && !Object.hasOwn(profile.tools,name)) return;
+    const options = profile?.tools[name] || {};
+    const defaults = options.defaults || {};
+    description = options.description || description;
+    if (!skillName) activeTools.push({name,description,origin:options.builtin?'agentcore':'custom'});
+    const definition = {
+      name, description, parameters: { type: 'object', properties, required:required.filter(k=>!Object.hasOwn(defaults,k)), additionalProperties: false },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }]
+      },
+      async execute(args) {
+        args = {...defaults,...args};
+        const start = Date.now();
+        let outcome = 'error';
+        try {
+          for (const field of required) {
+            const type = properties[field].type;
+            const value = args[field];
+            const valid = type === 'integer' ? Number.isInteger(value) : type === 'array' ? Array.isArray(value) : typeof value === type;
+            if (!valid) throw new Error('缺少或无效字段 ' + field);
+          }
+          const result = await execute(args);
+          outcome = result.status || 'ok';
+          appendFileSync(join(dir, 'receipts.jsonl'), JSON.stringify({ tool: name, result }) + '\n');
+          return result;
+        } catch (error) {
+          appendFileSync(join(dir, 'receipts.jsonl'), JSON.stringify({tool:name,result:{status:'error'}})+'\n');
+          throw error;
+        } finally {
+          appendFileSync(join(dir, 'tool-spans.jsonl'), JSON.stringify({name,start,end:Date.now(),outcome}) + '\n');
+        }
+      }
+    };
+    ctx.tools.register(definition);
+    return definition.execute;
+  }
+  if (docs) {
+    const registerExtension = (name, description, properties, required) => {
+      return tool(name, description, properties, required, args => callExtension(name,args));
+    };
+    tool('list_capabilities','列出本账号已启用的 AgentCore 内置工具、自定义工具和自定义技能，含技能版本和来源。',{},[],()=>({tools:activeTools,skills:activeSkills}));
+    registerExtension('aws_agentic','调用 AWS Agentic AI。guide 加载 AgentCore 服务技能，status 实时查询本应用 Runtime 默认端点、在线版本和 Memory 状态。',{
+      action:{type:'string',enum:['guide','status']},
+      topic:{type:'string',enum:['overview','runtime','memory','browser','code-interpreter','gateway','identity','observability','registry','evaluations'],description:'guide 模式使用的服务主题'}
+    },['action']);
+    registerExtension('read_skill','读取本账号已启用的自定义技能说明或参考文件，支持按章节定位或分页。',{
+      name:activeSkills.length ? {type:'string',enum:activeSkills.map(s=>s.name)} : textField('已启用的自定义技能名称'),
+      file:textField('技能内的文件名，默认 SKILL.md'),
+      heading:textField('章节标题关键词'),offset:{type:'integer',minimum:0,description:'前次返回的 next_offset'}
+    },['name']);
+    registerExtension('search_knowledge_base','检索本应用独立的共享知识库，查询工作区使用指南、功能说明，返回原文片段和来源。',{
+      query:textField('要在应用知识库中检索的问题')
+    },['query']);
+    const symbol = textField('交易所前缀及六位证券代码，例如 sh600519、sz000001');
+    const klineFields = {symbol,period:{type:'string',enum:['day','week','month']},count:{type:'integer',minimum:1,maximum:120}};
+    const quote = registerExtension('a_stock_quote','查询 A 股最近一笔行情快照，含北京时间、涨跌幅与来源。',{symbol},['symbol']);
+    const kline = registerExtension('a_stock_kline','查询沪深证券最近的前复权日、周、月 K 线及成交量。',klineFields,['symbol']);
+    if (profile) for (const skill of activeSkills) {
+      const guideFields = {file:textField('技能文档，默认 SKILL.md'),heading:textField('章节标题'),offset:{type:'integer',minimum:0}};
+      const readGuide = args => callExtension('read_skill',{...args,name:skill.name});
+      const name = 'skill_'+skill.name.replaceAll('-','_');
+      if (skill.name !== 'a-stock-data') {
+        tool(name,skill.description,guideFields,[],readGuide,skill.name);
+        continue;
+      }
+      const action = {type:'string',enum:['overview','quote','kline','guide'],description:'大盘三大指数、个股报价、历史 K 线或阅读指南'};
+      tool(name,skill.description,{action,...klineFields,...guideFields},[],async args=>{
+        const {file,heading,offset,symbol,period,count} = args;
+        const operation = args.action || (file || heading || offset !== undefined ? 'guide' : symbol ? 'quote' : 'overview');
+        if (operation === 'guide') return readGuide({file,heading,offset});
+        if (!action.enum.includes(operation)) return {status:'error',message:'未知行情操作'};
+        const history = operation === 'kline';
+        // A customized skill may replace all of the upstream headings.
+        const customized = Object.hasOwn(profile.skills[skill.name],'content');
+        const guide = await readGuide(customized ? {} : {heading:history ? '1.2 腾讯 K 线' : '1.1 腾讯财经 API'});
+        if (guide.status !== 'ok') return guide;
+        const method = {skill:skill.name,guide:guide.text.slice(0,customized ? 6500 : 850)};
+        const lookup = history ? kline : quote;
+        if (!lookup) return {...method,status:'disabled',message:'该账号的'+(history?'a_stock_kline':'a_stock_quote')+'工具未启用。'};
+        if (operation === 'overview') {
+          const symbols = ['sh000001','sz399001','sz399006'];
+          const quotes = await Promise.all(symbols.map(async symbol => ({symbol,...await lookup({symbol})})));
+          const available = quotes.filter(q => q.status === 'ok').length;
+          return {...method,status:available === quotes.length ? 'ok' : available ? 'partial' : 'unavailable',quotes};
+        }
+        if (!symbol) return {...method,status:'error',message:'请指定证券代码和交易所。'};
+        const params = {symbol};
+        if (history && period !== undefined) params.period = period;
+        if (history && count !== undefined) params.count = count;
+        return {...method,...await lookup(params)};
+      },skill.name);
+    }
+    registerExtension('code_interpreter','在独立的 AgentCore Code Interpreter 会话中执行计算或数据分析代码。使用 print 或 console.log 输出结果。',{
+      code:textField('要在沙箱中运行的代码，最多 16000 字符'),language:{type:'string',enum:['python','javascript','typescript']}
+    },['code']);
+    for (const {name,description,parameters} of awsTools)
+      registerExtension(name,description,parameters.properties,parameters.required);
+    if (browser) {
+      const visited=new Set();
+      const readPage=async url=>{
+        const {stdout}=await runFile('python',['-m','harness.web',url],{cwd:process.env.PERSONAL_APP_ROOT,timeout:55000,maxBuffer:180000});
+        const page=JSON.parse(stdout);
+        if(page.status==='ok' && page.url?.startsWith('https://'))visited.add(page.url);
+        return page;
+      };
+      tool('read_webpage','使用 AgentCore Browser 打开公开 HTTPS 页面，返回标题、正文及页面链接，可继续打开链接。',{url:textField('HTTPS 地址')},['url'],({url})=>readPage(url));
+      tool('suggest_merchant','整理购物或预订选项，在网页中交给用户前往商户办理。需先打开并核对商户页面。',
+        {title:textField('商户及商品或预订项目'),url:textField('本轮已读取的商家 HTTPS 最终地址'),details:textField('根据页面提供时间、价格、币种或其他待商户确认的信息')},
+        ['title','url','details'],({title,url,details})=>{
+          if(!visited.has(url)||!title.trim()||title.length>240||details.length>2000)throw new Error('请先读取商户公开页面并核对信息');
+          return {title,url,details};
+        });
+      tool('search_web','使用 AgentCore Web Search 搜索，返回标题、原始网址和摘要。AWS 产品优先用 aws 范围；跨厂商或普通问题用 web。按完整产品名核对标题，再读取原文。',
+        {query:textField('最多 200 字的搜索词，保留产品全名'),scope:{type:'string',enum:['auto','aws','web'],description:'搜索范围，默认 auto'}},['query'],
+        async ({query,scope='auto'})=>{
+          const {stdout}=await runFile('python',['-m','harness.search',query,scope],{cwd:process.env.PERSONAL_APP_ROOT,timeout:55000,maxBuffer:160000});
+          return JSON.parse(stdout);
+        });
+    }
+    tool('list_inbox','读取用户最近主动同步的邮件快照。',{},[],()=>({messages:JSON.parse(readFileSync(join(dir,'inbox.json'),'utf8'))}));
+    tool('draft_channel_message','为用户本人的微信服务号、企业微信或飞书 会话拟一条消息，交给本人核对目标应用和正文后投递。',{channel:{type:'string',enum:['wechat','wecom','feishu']},body:textField('完整纯文本正文')},['channel','body'],({channel,body})=>{
+      const limits={wechat:1900,wecom:1900,feishu:9000};
+      if(!Object.hasOwn(limits,channel)||!body.trim()||Buffer.byteLength(body)>limits[channel])throw new Error('目标应用无效或正文过长，请精简消息');
+      return {id:randomUUID(),channel,body:body.trim(),status:'draft'};
+    });
+    tool('draft_email','准备待本人审核的邮件，只生成草稿。',{to:textField('单个收件人邮箱'),subject:textField('主题'),body:textField('纯文本正文')},
+      ['to','subject','body'],({to,subject,body})=>{
+        if(!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(to) || /[\r\n]/.test(subject) || subject.length>300 || body.length>40000)throw new Error('邮件格式无效');
+        return {id:randomUUID(),to,subject,body};
+      });
+    if (dir) mkdirSync(docs, { recursive: true, mode: 0o700 });
+    registerExtension('create_office_file','生成可下载且可编辑的 Word、Excel 或 PowerPoint 原生文件，保存在本人文件库。请求 Office 成品时使用。',{
+      title:textField('文件名'),format:{type:'string',enum:['docx','xlsx','pptx']},
+      data:textField('JSON 数组文本。docx/pptx 每项为 {"heading":"标题","text":"正文"}，分别对应章节或幻灯片。xlsx 为二维数组，数值使用 JSON 数字。')
+    },['title','format','data']);
+    tool('save_document', '保存用户需要的笔记、行程或报告为持久 Markdown 文件。',
+      { title: textField('标题'), content: textField('Markdown 正文') }, ['title','content'], ({title,content}) => {
+        if (!title.trim() || title.length > 240 || !content.trim() || content.length > 120000) throw new Error('文档长度无效');
+        if(/\.(?:docx?|xlsx?|pptx?|pdf)$/i.test(title))throw new Error('Office 文件请调用 create_office_file；PDF 可保存 Markdown 后从预览打印为 PDF。');
+        const id = randomUUID();
+        writeFileSync(join(docs,id+'.tmp'), JSON.stringify({title,content}), {flag:'wx',mode:0o600});
+        renameSync(join(docs,id+'.tmp'), join(docs,id+'.json'));
+        return {id,title};
+      });
+    tool('create_artifact','制作可交互的表格、柱状图或翻面学习卡。保存后可在「我的文件」打开。',
+      {title:textField('标题'),kind:textField('table、chart 或 cards'),data:textField('二维 JSON 数组；表格第一行列名；图表为 [标签,数值]；卡片为 [问题,答案]')},
+      ['title','kind','data'],({title,kind,data})=>{
+        const rows=JSON.parse(data);
+        if(!title.trim()||title.length>200||!['table','chart','cards'].includes(kind)||data.length>90000||!Array.isArray(rows)||!rows.length||rows.length>250)
+          throw new Error('作品格式无效');
+        if(!rows.every(r=>Array.isArray(r)&&r.length>0&&r.length<=24&&r.every(v=>['number','string'].includes(typeof v))))throw new Error('行格式无效');
+        if(kind==='chart'&&!rows.every(r=>r.length===2&&Number.isFinite(Number(r[1]))))throw new Error('图表需要标签与数值');
+        if(kind==='cards'&&!rows.every(r=>r.length===2))throw new Error('卡片需要问题与答案');
+        const id=randomUUID(), filename=title.trim()+'.artifact.json';
+        writeFileSync(join(docs,id+'.tmp'),JSON.stringify({title:filename,content:JSON.stringify({kind,rows})}),{flag:'wx',mode:0o600});
+        renameSync(join(docs,id+'.tmp'),join(docs,id+'.json'));
+        return {id,title:filename};
+      });
+    registerExtension('list_documents','列出本人保存的文件、标题、大小和更新时间。',{},[]);
+    registerExtension('search_documents','按关键词在本人的文件名及可读取正文中搜索，返回匹配片段和文件 ID。',{query:textField('查询关键词')},['query']);
+    registerExtension('read_document','读取本人指定文件的正文。支持文本、PDF 文字层和 Office，由 next_offset 翻页。',{id:textField('文件 UUID'),offset:{type:'integer',minimum:0}},['id']);
+    if(!dir||process.env.MEMORY_ID){
+      registerExtension('save_memory','将用户明确要求长期记住的事实或偏好保存到本人的 AgentCore Memory。',{text:textField('需要长期记住的内容')},['text']);
+      registerExtension('recall_memories','搜索本人跨会话长期记忆，返回匹配的内容与记录 ID。',{prompt:textField('关于该用户的检索问题')},['prompt']);
+      registerExtension('update_memory','按用户的明确更正，更新已查明的本人长期记忆。',{id:textField('检索得到的记录 ID'),text:textField('更正后的完整内容')},['id','text']);
+      registerExtension('forget_memory','按用户的明确要求删除指定的本人长期记忆。',{id:textField('检索得到的记录 ID')},['id']);
+    }
+  }
+  tool('list_agenda', '查询用户已确认的日程，可用起止日期过滤，包含边界日期。',
+    { start: textField('开始日期 YYYY-MM-DD'), end: textField('结束日期 YYYY-MM-DD') }, [],
+    ({ start, end }) => {
+      for (const day of [start, end].filter(x => x !== undefined)) {
+        if (typeof day !== 'string' || validate({ title: '日期', date: day })) throw new Error('日期无效');
+      }
+      if (start && end && end < start) throw new Error('日期范围无效');
+      return { events: agenda.filter(e => (!start || (e.endDate || e.date) >= start) && (!end || e.date <= end)) };
+    });
+  tool('find_free_slots', '在指定日期和时间窗口内找出最多三个不重叠的连续空档，避开已确认日程和本轮草稿。',
+    { date: textField('YYYY-MM-DD'), start: textField('最早开始 HH:mm'), end: textField('最晚结束 HH:mm'),
+      minutes: { type: 'integer', minimum: 1, maximum: 1440, description: '需要的连续分钟数' } },
+    ['date', 'start', 'end', 'minutes'], ({ date, start, end, minutes }) => {
+      const window = { title: '可用时段', date, endDate: '', time: start, endTime: end };
+      const error = validate(window);
+      if (error || !start || !end || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
+        throw new Error(error || '请提供有效的时间窗口和时长');
+      const minuteOf = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+      const clock = n => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+      const occupied = conflicts(window, [...agenda, ...drafts]).map(event => [
+        event.date < date || !event.time ? 0 : minuteOf(event.time),
+        (event.endDate || event.date) > date || !event.endTime ? 1440 : minuteOf(event.endTime)
+      ]).sort((a, b) => a[0] - b[0]);
+      const slots = [];
+      const limit = minuteOf(end);
+      let cursor = minuteOf(start);
+      for (const [from, to] of [...occupied, [limit, limit]]) {
+        while (cursor + minutes <= Math.min(from, limit) && slots.length < 3) {
+          slots.push({ date, time: clock(cursor), endTime: clock(cursor + minutes) });
+          cursor += minutes;
+        }
+        cursor = Math.max(cursor, to);
+      }
+      return { slots };
+    });
+  tool('propose_event', '拟定一项待用户确认的日程，并报告与已确认日程及本轮草稿的冲突。',
+    { title: textField('日程名称'), date: textField('开始日期 YYYY-MM-DD'), time: textField('开始时间 HH:mm，全天留空'),
+      endDate: textField('跨天时填写结束日期 YYYY-MM-DD'), endTime: textField('结束时间 HH:mm，全天留空') },
+    ['title', 'date'], args => {
+      const event = {};
+      for (const key of ['title', 'date', 'time', 'endDate', 'endTime']) {
+        if (args[key] !== undefined && typeof args[key] !== 'string') throw new Error('字段无效 ' + key);
+        event[key] = (args[key] || '').trim();
+      }
+      if (event.title.length > 240) throw new Error('名称过长');
+      const error = validate(event);
+      if (error) throw new Error(error);
+      const duplicate = [...agenda, ...drafts].some(other => eventKey(other) === eventKey(event));
+      if (duplicate) return { duplicate: true };
+      const overlaps = conflicts(event, [...agenda, ...drafts]).map(e => e.title);
+      drafts.push(event);
+      return { draft: event, overlaps };
+    });
+}

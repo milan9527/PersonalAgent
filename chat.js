@@ -1,0 +1,260 @@
+import {sourcePreview} from './workspaces.js';
+import {acceptSharedText} from './android-client.js';
+import {assistantReply,merchantLinks,uploadDocument,openDocument} from './documents.js';
+
+const $ = selector => document.querySelector(selector);
+const sources = {web:'网页',routine:'后台任务',goal:'目标',wechat:'微信服务号',wecom:'企业微信',feishu:'飞书'};
+const tools = {search_knowledge_base:'AgentCore Knowledge Base',create_office_file:'生成 Office 文件',save_memory:'保存长期记忆',recall_memories:'查找长期记忆',update_memory:'更正长期记忆',forget_memory:'删除长期记忆',search_documents:'搜索文件正文',aws_agentic:'AWS Agentic',create_artifact:'制作作品',suggest_merchant:'核对商户选项',list_agenda:'查看日程',find_free_slots:'查找空档',propose_event:'拟定日程',save_document:'保存文件',read_document:'阅读文件',list_documents:'查找文件',draft_email:'拟定邮件',draft_channel_message:'拟定应用消息',list_inbox:'读取邮件',read_webpage:'AgentCore Browser',search_web:'网页搜索',code_interpreter:'AgentCore Code Interpreter',list_capabilities:'查看工具与技能',read_skill:'阅读技能',skill_a_stock_data:'A 股行情技能 · a-stock-data',a_stock_quote:'查询 A 股行情',a_stock_kline:'查询 K 线'};
+function element(tag,text,cls){
+  const el=document.createElement(tag);
+  el.textContent=text;
+  if(cls)el.className=cls;
+  return el;
+}
+function action(label,fn,cls='link'){
+  const el=element('button',label,cls);el.type='button';el.onclick=fn;return el;
+}
+
+export async function initChat({user,api,navigate,addProposals,agenda}){
+  const sessionKey='personal-dsh-session'+(user?'-'+user.id:'');
+  const output=$('#chat-output'),input=$('#request'),status=$('#chat-status'),search=$('#thread-search');
+  const list=$('#thread-list'),speak=$('#speak'),newChat=$('#new-chat');
+  const request=(op,data={})=>api('conversations',{op,...data});
+  let sid=null,transcriptVersion=0,indexVersion=0,older=null,more=null,refreshTimer,searchTimer;
+  let historyLoading=false,remotePending=false,creating=false,composing=false,lastReply='';
+  const sending=new Map(),titles=new Map(),unsent=new Map(),attachments=new Map();
+  const initialId=sessionStorage.getItem(sessionKey)||(user&&localStorage.getItem(sessionKey));
+  function setControls(){
+    const blocked=creating||composing||historyLoading||remotePending||sending.has(sid);
+    input.readOnly=blocked;$('#send-chat').disabled=blocked;newChat.disabled=creating||(!user&&sending.size>0);
+    $('#choose-attachment').disabled=blocked;
+    $('#chat-inbox').disabled=blocked;
+  }
+  function selectTitle(){
+    $('#thread-title').textContent=sid?(titles.get(sid)||'助理对话'):'新会话';
+    for(const row of list.children){
+      const active=row.dataset.id===sid;
+      row.classList.toggle('active',active);row.querySelector('button')?.setAttribute('aria-pressed',String(active));
+    }
+  }
+  function renderRow(row){
+    titles.set(row.id,row.title);
+    const wrap=element('div','','thread-row');wrap.dataset.id=row.id;
+    const btn=action('',async()=>{document.body.classList.remove('show-threads');await select(row.id);input.focus();},'thread-select');
+    const date=new Date(row.created).toLocaleDateString(undefined,{month:'short',day:'numeric'});
+    btn.append(element('strong',row.title),element('small',(sources[row.source]||'网页')+' · '+date));
+    const rename=action('改名',async()=>{
+      const title=window.prompt('会话标题',titles.get(row.id))?.trim();if(!title)return;
+      try{await request('rename',{id:row.id,title});titles.set(row.id,title);await loadIndex();}
+      catch(error){$('#thread-status').textContent=error.message;}
+    },'link thread-rename');rename.setAttribute('aria-label','重命名会话');
+    wrap.append(btn,rename);return wrap;
+  }
+  async function loadIndex(append=false){
+    if(!user)return [];
+    const version=++indexVersion;
+    $('#more-threads').disabled=true;
+    try{
+      const result=await request('list',{search:search.value.trim(),before:append?more:null});
+      if(version!==indexVersion)return [];
+      if(!append)list.replaceChildren();
+      const known=new Set([...list.children].map(row=>row.dataset.id));
+      for(const row of result.items)if(!known.has(row.id))list.append(renderRow(row));
+      more=result.next;$('#more-threads').hidden=!more;
+      $('#thread-status').textContent=list.childElementCount?'':search.value?'没有匹配的会话。':'发送第一条消息或新建会话后，可在这里继续。';
+      selectTitle();return result.items;
+    }catch(error){if(version===indexVersion)$('#thread-status').textContent=error.message;return [];}
+    finally{if(version===indexVersion)$('#more-threads').disabled=false;}
+  }
+  function turn(prompt,result={},state='done'){
+    const item=element('article','','chat-turn');
+    const marker=/\n\n附件（我的文件）：([0-9a-f-]{36}) (.+)\n请用 read_document 阅读这个文件。$/u.exec(prompt);
+    const bubble=element('p',marker?prompt.slice(0,marker.index):prompt,'user-message');
+    if(marker&&user){
+      bubble.append(document.createElement('br'),action('附件 · '+marker[2],async()=>{
+        try{openDocument(await api('personal',{action:'files.read',id:marker[1]}),api);}
+        catch(error){status.textContent=error.message;}
+      }));
+    }
+    item.append(bubble);
+    if(state!=='done'){
+      item.append(element('p',state==='failed'?(result.error||'本次请求失败。'):'助理正在处理…',state==='failed'?'warning':'chat-progress'));
+      return item;
+    }
+    const answer=element('div','','answer');answer.append(assistantReply(result));
+    if(result.tools?.length){
+      const counts=new Map();
+      for(const name of result.tools)counts.set(name,(counts.get(name)||0)+1);
+      const labels=[...counts].map(([name,count])=>(tools[name]||name)+(count>1?' × '+count:'')+
+        (result.toolIssues?.includes(name)?'（含未完成调用）':''));
+      answer.append(element('small','本轮调用：'+labels.join(' · ')));
+    }
+    merchantLinks(answer,result.merchants);item.append(answer);
+    const actions=element('div','','turn-actions');
+    for(const ref of result.projectSources||[])actions.append(action(ref.label+' · '+ref.title+' · v'+ref.version,async()=>{
+      try{await sourcePreview(api,ref);}catch(error){status.textContent=error.message;}
+    },'plain'));
+    for(const doc of result.documents||[])actions.append(action('打开 · '+doc.title,async()=>{
+      try{openDocument(await api('personal',{action:'files.read',id:doc.id}),api);}catch(error){status.textContent=error.message;}
+    },'plain'));
+    if(result.memoryWarning)item.append(element('small',result.memoryWarning,'warning'));
+    if(result.tools?.some(t=>['save_memory','update_memory','forget_memory'].includes(t)))actions.append(action('查看个人记忆',()=>navigate('memory'),'plain'));
+    if(result.drafts?.length)actions.append(action('核对日程草稿',()=>{addProposals(result.drafts);navigate('calendar');},'plain'));
+    if(result.emails?.length||result.messages?.length)actions.append(action('核对外发草稿',()=>navigate('mail'),'plain'));
+    if(actions.childElementCount)item.append(actions);
+    return item;
+  }
+  async function readThread(append=false){
+    if(!user||!sid)return;
+    const version=++transcriptVersion,id=sid;
+    clearTimeout(refreshTimer);
+    if(append)$('#older-turns').disabled=true;
+    try{
+      const page=await request('messages',{id,before:append?older:null});
+      if(version!==transcriptVersion||id!==sid)return;
+      const items=page.items.slice().reverse(),fragment=document.createDocumentFragment();
+      for(const m of items)fragment.append(turn(m.prompt,m.result||{},m.status));
+      older=page.next;$('#older-turns').hidden=!older;
+      if(append){
+        const height=output.scrollHeight;output.prepend(fragment);output.scrollTop+=output.scrollHeight-height;
+      }else{
+        remotePending=items.some(m=>['queued','running'].includes(m.status));
+        if(sending.has(id)&&!remotePending&&items.at(-1)?.prompt!==sending.get(id).prompt) {
+          fragment.append(turn(sending.get(id).prompt,{},'queued'));
+        }
+        output.replaceChildren(fragment);output.scrollTop=output.scrollHeight;
+        const latest=items.filter(m=>m.result?.reply).at(-1);
+        lastReply=latest?.result.reply||'';speak.hidden=!lastReply||!window.speechSynthesis;
+      }
+      if(remotePending&&!sending.has(id))refreshTimer=setTimeout(()=>readThread(),2000);
+    }catch(error){if(version===transcriptVersion)status.textContent=error.message;}
+    finally{if(version===transcriptVersion){historyLoading=false;$('#older-turns').disabled=false;setControls();}}
+  }
+  async function select(id){
+    if(sid!==id){unsent.set(sid,input.value);input.value=unsent.get(id)||'';}
+    sid=id;transcriptVersion++;clearTimeout(refreshTimer);
+    remotePending=false;historyLoading=Boolean(user&&id);lastReply='';speak.hidden=true;
+    window.speechSynthesis?.cancel();status.textContent='';output.replaceChildren();$('#older-turns').hidden=true;
+    if(id){sessionStorage.setItem(sessionKey,id);if(user)localStorage.setItem(sessionKey,id);}
+    else sessionStorage.removeItem(sessionKey);
+    showAttachment();selectTitle();setControls();await readThread();
+  }
+  async function newSession(){
+    if(creating)return;
+    creating=true;setControls();
+    try{
+      const row=user?await request('create'):{id:null,title:'新会话'};
+      if(row.id)titles.set(row.id,row.title);
+      search.value='';await select(row.id);input.value='';unsent.delete(row.id);
+      await loadIndex();document.body.classList.remove('show-threads');input.focus();
+    }catch(error){status.textContent=error.message;}
+    finally{creating=false;setControls();}
+  }
+  function showAttachment(){
+    const chip=$('#chat-attachment'),file=attachments.get(sid);
+    chip.hidden=!file;chip.replaceChildren();
+    if(file)chip.append(document.createTextNode(file.title+' '),action('移除附件',()=>{attachments.delete(sid);showAttachment();}));
+  }
+  document.addEventListener('workspace:attach',async e=>{
+    navigate('chat');if(input.readOnly)await newSession();
+    attachments.set(sid,{id:e.detail.id,title:e.detail.title.replace(/[\r\n]/g,' ')});showAttachment();input.focus();
+  });
+  $('#choose-attachment').onclick=()=>$('#attach-file').click();
+  $('#attach-file').onchange=async e=>{
+    const file=e.target.files[0],id=sid;e.target.value='';if(!file)return;
+    composing=true;setControls();status.textContent='正在保存文件…';
+    try{
+      const doc=await uploadDocument(api,file,p=>{if(sid===id)status.textContent='正在保存文件 '+p+'%';});attachments.set(id,{id:doc.id,title:file.name.replace(/[\r\n]/g,' ')});
+      if(sid===id){showAttachment();status.textContent='文件已保存，可在此提问。';input.focus();}
+    }catch(error){if(sid===id)status.textContent=error.message;}
+    finally{composing=false;setControls();}
+  };
+  newChat.onclick=newSession;
+  $('#show-history').onclick=()=>{
+    if(document.body.dataset.view!=='chat'){document.body.classList.add('show-threads');navigate('chat');}
+    else document.body.classList.toggle('show-threads');
+    loadIndex();requestAnimationFrame(()=>{if($('#thread-panel').offsetWidth)search.focus();});
+  };
+  $('#reload-threads').onclick=()=>loadIndex();$('#more-threads').onclick=()=>loadIndex(true);
+  $('#older-turns').onclick=()=>readThread(true);
+  search.oninput=()=>{indexVersion++;clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadIndex(),180);};
+  document.addEventListener('workspace:compose',async e=>{
+    navigate('chat');if(input.readOnly)await newSession();input.value=e.detail;input.focus();
+  });
+  document.addEventListener('workspace:resume',async e=>{
+    navigate('chat');await select(e.detail);await loadIndex();input.focus();
+  });
+  document.addEventListener('workspace:view',e=>{if(user&&e.detail==='chat')loadIndex();});
+  window.addEventListener('focus',()=>{if(user&&document.body.dataset.view==='chat'){loadIndex();if(sid&&!sending.has(sid))readThread();}});
+  for(const b of document.querySelectorAll('[data-prompt]'))b.onclick=()=>{if(!input.readOnly){input.value=b.dataset.prompt;input.focus();}};
+  $('#chat-inbox').onclick=async()=>{
+    if(input.readOnly)return;
+    const id=sid;
+    composing=true;setControls();status.textContent='正在同步邮箱…';
+    try{
+      const {value}=await api('mail',{op:'sync'});
+      if(sid!==id)return;
+      status.textContent='已同步 '+value.length+' 封最近邮件。';
+      input.value='请整理刚同步的邮件，按优先级列出待办、截止日期和需要回复的事项。';
+      composing=false;setControls();$('#chat-form').requestSubmit();
+    }catch(error){if(sid===id){status.replaceChildren(document.createTextNode(error.message+' '),action('打开邮箱设置',()=>navigate('mail')));}}
+    finally{composing=false;setControls();}
+  };
+  const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(Recognition){
+    const mic=$('#dictate');mic.hidden=false;
+    mic.onclick=()=>{if(input.readOnly)return;const id=sid,rec=new Recognition();rec.lang='zh-CN';
+      rec.onresult=e=>{if(sid===id&&!input.readOnly){input.value+=(input.value?' ':'')+e.results[0][0].transcript;input.focus();}};
+      rec.onend=()=>{mic.disabled=false;};rec.onerror=()=>{status.textContent='语音输入未完成，可重新录音。';};rec.start();mic.disabled=true;
+    };
+  }
+  speak.onclick=()=>{speechSynthesis.cancel();const voice=new SpeechSynthesisUtterance(lastReply);voice.lang='zh-CN';speechSynthesis.speak(voice);};
+  input.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.isComposing&&!input.readOnly){e.preventDefault();$('#chat-form').requestSubmit();}};
+  $('#chat-form').onsubmit=async e=>{
+    e.preventDefault();
+    const question=input.value.trim(),attachment=attachments.get(sid),originalId=sid;
+    if(!question||input.readOnly)return;
+    const prompt=attachment?question+'\n\n附件（我的文件）：'+attachment.id+' '+attachment.title+'\n请用 read_document 阅读这个文件。':question;
+    if(prompt.length>12000){status.textContent='消息含附件引用超过 12000 字，请缩短正文。';return;}
+    if(user&&!sid){
+      creating=true;setControls();
+      try{const row=await request('create');titles.set(row.id,row.title);await select(row.id);}
+      catch(error){status.textContent=error.message;return;}
+      finally{creating=false;setControls();}
+    }
+    const id=sid,flight={prompt};transcriptVersion++;
+    attachments.delete(originalId);showAttachment();sending.set(id,flight);setControls();input.value='';unsent.delete(id);status.textContent='';
+    const pending=turn(prompt,{},'queued');output.append(pending);output.scrollTop=output.scrollHeight;
+    try{
+      const args={prompt,sessionId:id,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+      let result;
+      if(user)result=await api('assistant',args);
+      else{
+        args.agenda=await agenda();
+        const r=await fetch('/api/assistant',{method:'POST',headers:{'Content-Type':'application/json','X-Assistant-Token':$('#access-token').value},body:JSON.stringify(args)});
+        result=await r.json();if(!r.ok||result.error)throw new Error(result.error||'AI 服务暂时不可用。');
+      }
+      if(sid===id){
+        if(!user){sid=result.sessionId;sessionStorage.setItem(sessionKey,sid);}
+        pending.replaceWith(turn(prompt,result));lastReply=result.reply;speak.hidden=!window.speechSynthesis;
+        addProposals(result.drafts||[]);output.scrollTop=output.scrollHeight;
+      }
+    }catch(error){
+      if(attachment)attachments.set(id,attachment);
+      if(sid===id){showAttachment();status.textContent=error.message;input.value=question;pending.replaceWith(turn(prompt,{error:error.message},'failed'));}
+      else unsent.set(id,question);
+    }finally{
+      sending.delete(id);setControls();
+      if(user){if(sid===id)await readThread();await loadIndex();}
+    }
+  };
+  historyLoading=Boolean(user);setControls();
+  const rows=user?await loadIndex():[];
+  await select(initialId||rows[0]?.id||null);
+  if(user)acceptSharedText(async text=>{
+    navigate('chat');
+    if(input.value.trim()||input.readOnly)await newSession();
+    input.value=input.value ? input.value+'\n'+text : text;
+    input.focus();
+  });
+}

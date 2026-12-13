@@ -1,0 +1,756 @@
+{
+  "tools": [
+    {
+      "name": "list_capabilities",
+      "description": "列出本账号已启用的 AgentCore 内置工具、自定义工具和自定义技能，含技能版本和来源。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "aws_agentic",
+      "description": "调用 AWS Agentic AI。guide 加载 AgentCore 服务技能，status 实时查询本应用 Runtime 默认端点、在线版本和 Memory 状态。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "guide",
+              "status"
+            ]
+          },
+          "topic": {
+            "type": "string",
+            "enum": [
+              "overview",
+              "runtime",
+              "memory",
+              "browser",
+              "code-interpreter",
+              "gateway",
+              "identity",
+              "observability",
+              "registry",
+              "evaluations"
+            ],
+            "description": "guide 模式使用的服务主题"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_skill",
+      "description": "读取本账号已启用的自定义技能说明或参考文件，支持按章节定位或分页。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "a-stock-data",
+              "aws-context",
+              "amazon-bedrock",
+              "aws-agentic-ai"
+            ]
+          },
+          "file": {
+            "type": "string",
+            "description": "技能内的文件名，默认 SKILL.md"
+          },
+          "heading": {
+            "type": "string",
+            "description": "章节标题关键词"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "前次返回的 next_offset"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_knowledge_base",
+      "description": "检索本应用独立的共享知识库，查询工作区使用指南、功能说明，返回原文片段和来源。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "要在应用知识库中检索的问题"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "a_stock_quote",
+      "description": "查询 A 股最近一笔行情快照，含北京时间、涨跌幅与来源。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "交易所前缀及六位证券代码，例如 sh600519、sz000001"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "a_stock_kline",
+      "description": "查询沪深证券最近的前复权日、周、月 K 线及成交量。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "交易所前缀及六位证券代码，例如 sh600519、sz000001"
+          },
+          "period": {
+            "type": "string",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "code_interpreter",
+      "description": "在独立的 AgentCore Code Interpreter 会话中执行计算或数据分析代码。使用 print 或 console.log 输出结果。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "要在沙箱中运行的代码，最多 16000 字符"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "python",
+              "javascript",
+              "typescript"
+            ]
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "aws___get_regional_availability",
+      "description": "查询指定 AWS 服务或 API 在目标区域的可用性。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "AWS region codes (max 10). Multi-region requires `filters`; single-region supports `next_token`."
+          },
+          "resource_type": {
+            "type": "string",
+            "description": "Required: 'product' | 'api' | 'cfn'."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Use exact AWS product or sub-feature name.\n\n- product: 'Amazon Bedrock' (service), or sub-features like 'Comprehend Auto Scaling', 'Latency-Based Routing', 'PrivateLink Support'. When the user names a specific sub-feature, filter on the sub-feature -- do NOT generalize to the parent service ('Amazon Comprehend'); that returns availability for the wrong scope.\n- api: 'SdkServiceId+Operation' (e.g. 'CloudFormation+CreateStack', 'IAM+GetSSHPublicKey') or 'SdkServiceId' (e.g. 'EC2'). Use a literal '+' between service and operation -- not space, colon, or hyphen.\n- cfn: 'AWS::EC2::Instance', 'AWS::Lambda::Function'.\n\nInclude every region the user named; don't add filters they didn't request.\n\nValues must EXACTLY match AWS's catalog (e.g. 'AWS Lambda', not 'Lambda' or 'AWS Lambda Service'). If unsure of the exact name, first call once for one region with NO filters to list valid names, then filter on the exact match."
+          },
+          "next_token": {
+            "type": "string",
+            "description": "Pagination token. Single-region, no filters only."
+          },
+          "region": {
+            "type": "string",
+            "description": "Unused; use `regions`."
+          }
+        },
+        "required": [
+          "resource_type"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "aws___list_regions",
+      "description": "列出 AWS 区域。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "aws___read_documentation",
+      "description": "用 AWS MCP 读取搜索命中的官方文档，可按字符偏移翻页。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "Doc URL with allow-listed prefix; use exact URL from search."
+                },
+                "max_length": {
+                  "type": "integer",
+                  "description": "Chars returned (default 10000)."
+                },
+                "start_index": {
+                  "type": "integer",
+                  "description": "Char offset (default 0). Use prior `end_index` to continue, or TOC offset to jump."
+                }
+              },
+              "required": [
+                "url"
+              ]
+            },
+            "description": "List of `{url, max_length?, start_index?}`. Batch 2-5."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "aws___retrieve_skill",
+      "description": "用搜索返回的准确 skill_name 从 AWS MCP 读取官方技能及其参考文件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Optional file path within the skill, copied as cited (e.g. `references/architecture.md`). Don't add or strip a `references/` prefix. Omit for SKILL.md."
+          },
+          "skill_name": {
+            "type": "string",
+            "description": "Required. Exact `skill_name` from a search_documentation result, copied verbatim. Do not invent or modify."
+          }
+        },
+        "required": [
+          "skill_name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "aws___search_documentation",
+      "description": "搜索 AWS 官方文档或 agent_skills 技能目录。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of results to return (default 4)."
+          },
+          "search_phrase": {
+            "type": "string",
+            "description": "Keywords; preserve exact error strings and all task terms verbatim."
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "topic name"
+            },
+            "description": "Up to 3 from: reference_documentation, current_awareness, troubleshooting, amplify_docs, amplify_gen2_docs, cdk_docs, cdk_constructs, cloudformation, agent_skills, strands_docs, general. Default [\"general\"]."
+          }
+        },
+        "required": [
+          "search_phrase"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_webpage",
+      "description": "使用 AgentCore Browser 打开公开 HTTPS 页面，返回标题、正文及页面链接，可继续打开链接。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "HTTPS 地址"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "suggest_merchant",
+      "description": "整理购物或预订选项，在网页中交给用户前往商户办理。需先打开并核对商户页面。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "商户及商品或预订项目"
+          },
+          "url": {
+            "type": "string",
+            "description": "本轮已读取的商家 HTTPS 最终地址"
+          },
+          "details": {
+            "type": "string",
+            "description": "根据页面提供时间、价格、币种或其他待商户确认的信息"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "details"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_web",
+      "description": "使用 AgentCore Web Search 搜索，返回标题、原始网址和摘要。AWS 产品优先用 aws 范围；跨厂商或普通问题用 web。按完整产品名核对标题，再读取原文。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "最多 200 字的搜索词，保留产品全名"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "aws",
+              "web"
+            ],
+            "description": "搜索范围，默认 auto"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_inbox",
+      "description": "读取用户最近主动同步的邮件快照。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "draft_channel_message",
+      "description": "为用户本人的微信服务号、企业微信或飞书 会话拟一条消息，交给本人核对目标应用和正文后投递。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "channel": {
+            "type": "string",
+            "enum": [
+              "wechat",
+              "wecom",
+              "feishu"
+            ]
+          },
+          "body": {
+            "type": "string",
+            "description": "完整纯文本正文"
+          }
+        },
+        "required": [
+          "channel",
+          "body"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "draft_email",
+      "description": "准备待本人审核的邮件，只生成草稿。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string",
+            "description": "单个收件人邮箱"
+          },
+          "subject": {
+            "type": "string",
+            "description": "主题"
+          },
+          "body": {
+            "type": "string",
+            "description": "纯文本正文"
+          }
+        },
+        "required": [
+          "to",
+          "subject",
+          "body"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_office_file",
+      "description": "生成可下载且可编辑的 Word、Excel 或 PowerPoint 原生文件，保存在本人文件库。请求 Office 成品时使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "文件名"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "docx",
+              "xlsx",
+              "pptx"
+            ]
+          },
+          "data": {
+            "type": "string",
+            "description": "JSON 数组文本。docx/pptx 每项为 {\"heading\":\"标题\",\"text\":\"正文\"}，分别对应章节或幻灯片。xlsx 为二维数组，数值使用 JSON 数字。"
+          }
+        },
+        "required": [
+          "title",
+          "format",
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "save_document",
+      "description": "保存用户需要的笔记、行程或报告为持久 Markdown 文件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "标题"
+          },
+          "content": {
+            "type": "string",
+            "description": "Markdown 正文"
+          }
+        },
+        "required": [
+          "title",
+          "content"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_artifact",
+      "description": "制作可交互的表格、柱状图或翻面学习卡。保存后可在「我的文件」打开。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "标题"
+          },
+          "kind": {
+            "type": "string",
+            "description": "table、chart 或 cards"
+          },
+          "data": {
+            "type": "string",
+            "description": "二维 JSON 数组；表格第一行列名；图表为 [标签,数值]；卡片为 [问题,答案]"
+          }
+        },
+        "required": [
+          "title",
+          "kind",
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_documents",
+      "description": "列出本人保存的文件、标题、大小和更新时间。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_documents",
+      "description": "按关键词在本人的文件名及可读取正文中搜索，返回匹配片段和文件 ID。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "查询关键词"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_document",
+      "description": "读取本人指定文件的正文。支持文本、PDF 文字层和 Office，由 next_offset 翻页。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "文件 UUID"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "save_memory",
+      "description": "将用户明确要求长期记住的事实或偏好保存到本人的 AgentCore Memory。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "需要长期记住的内容"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "recall_memories",
+      "description": "搜索本人跨会话长期记忆，返回匹配的内容与记录 ID。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "关于该用户的检索问题"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_memory",
+      "description": "按用户的明确更正，更新已查明的本人长期记忆。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "检索得到的记录 ID"
+          },
+          "text": {
+            "type": "string",
+            "description": "更正后的完整内容"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "forget_memory",
+      "description": "按用户的明确要求删除指定的本人长期记忆。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "检索得到的记录 ID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_agenda",
+      "description": "查询用户已确认的日程，可用起止日期过滤，包含边界日期。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "description": "开始日期 YYYY-MM-DD"
+          },
+          "end": {
+            "type": "string",
+            "description": "结束日期 YYYY-MM-DD"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "find_free_slots",
+      "description": "在指定日期和时间窗口内找出最多三个不重叠的连续空档，避开已确认日程和本轮草稿。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "start": {
+            "type": "string",
+            "description": "最早开始 HH:mm"
+          },
+          "end": {
+            "type": "string",
+            "description": "最晚结束 HH:mm"
+          },
+          "minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "description": "需要的连续分钟数"
+          }
+        },
+        "required": [
+          "date",
+          "start",
+          "end",
+          "minutes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "propose_event",
+      "description": "拟定一项待用户确认的日程，并报告与已确认日程及本轮草稿的冲突。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "日程名称"
+          },
+          "date": {
+            "type": "string",
+            "description": "开始日期 YYYY-MM-DD"
+          },
+          "time": {
+            "type": "string",
+            "description": "开始时间 HH:mm，全天留空"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "跨天时填写结束日期 YYYY-MM-DD"
+          },
+          "endTime": {
+            "type": "string",
+            "description": "结束时间 HH:mm，全天留空"
+          }
+        },
+        "required": [
+          "title",
+          "date"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "skills": [
+    {
+      "name": "a-stock-data",
+      "description": "查询 A 股行情。大盘概览返回上证指数、深证成指、创业板指的最近报价，个股可查快照及沪深日、周、月 K 线。含数据时间、来源和可编辑的技能指南。",
+      "revision": "0121f1ed0fa44025c13f96cb8b03062b31fc3938",
+      "version": "3.10.5",
+      "source": "https://github.com/simonlin1212/a-stock-data/tree/0121f1ed0fa44025c13f96cb8b03062b31fc3938"
+    },
+    {
+      "name": "aws-context",
+      "description": "AWS Context 上下文图谱、检索和连接指南。",
+      "revision": "3d2612997c6e4d2741f9d9c01f26d24590cbd8aa",
+      "source": "https://github.com/aws/agent-toolkit-for-aws/tree/3d2612997c6e4d2741f9d9c01f26d24590cbd8aa/plugins/aws-context/skills/aws-context"
+    },
+    {
+      "name": "amazon-bedrock",
+      "description": "Amazon Bedrock 模型调用、知识库和 AgentCore 指南。",
+      "revision": "3d2612997c6e4d2741f9d9c01f26d24590cbd8aa",
+      "source": "https://github.com/aws/agent-toolkit-for-aws/tree/3d2612997c6e4d2741f9d9c01f26d24590cbd8aa/plugins/aws-core/skills/amazon-bedrock"
+    },
+    {
+      "name": "aws-agentic-ai",
+      "description": "AWS Samples 的 AgentCore 技能，涵盖 Runtime、Memory、Gateway、Identity、Browser、Code Interpreter 和可观测性等服务。",
+      "revision": "b4d559561c2d602db544f46dc5c4226998e0078b",
+      "source": "https://github.com/aws-samples/sample-agent-skills-for-builders/tree/b4d559561c2d602db544f46dc5c4226998e0078b/skills/aws-agentic-ai"
+    }
+  ]
+}
