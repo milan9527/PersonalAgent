@@ -1,4 +1,4 @@
-# 个人助理
+# PersonalAgent · 个人助理
 
 生产工作区使用 [agent.zhangwangshu.com](https://agent.zhangwangshu.com/)。
 
@@ -9,17 +9,11 @@ Android 8.0 及以上可安装签名 APK，使用同一工作区账号。支持�
 
 ## 线上架构
 
-```text
-CloudFront ── OAC ── 私有 S3（前端）
-     └── /api/* ── HTTPS API Gateway ── VPC Link ── 内网 ALB ── ECS Fargate
-                                                               ├── 私有 RDS PostgreSQL
-                                                               └── AgentCore Runtime（DeepSeek Harness）
-                                                                    ├── 原生 EFS Access Point 挂载
-                                                                    ├── AgentCore Memory
-                                                                    ├── AgentCore Browser / Code Interpreter / Web Search
-                                                                    ├── AgentCore Gateway → Bedrock Managed Knowledge Base → 应用专属 S3 资料源
-                                                                    └── Bedrock 或配置的模型提供方
-```
+[![PersonalAgent 的 AWS 架构。CloudFront 分流静态资源和 API 请求，ECS 调用 AgentCore Runtime，RDS、EFS 和 AgentCore Memory 分别保存任务状态、文件与长期记忆。](docs/architecture/personal-agent.png)](docs/architecture/personal-agent.svg)
+
+CloudFront 使用 OAC 从私有 S3 读取网页和 Android 安装包。浏览器、Android 和消息平台的 `/api/*` 请求经过 API Gateway、VPC Link 和内网 ALB 到达 ECS。邮箱同步与邮件发送由 ECS 通过 IMAP、SMTP 或 Microsoft Graph 完成，连接凭据保存在 Secrets Manager。
+
+深度分析开始后，ECS 把任务写入 RDS，再调用运行 DeepSeek Harness 的 AgentCore Runtime。Runtime 在执行期间将步骤和工具事件流式返回给 ECS，由 ECS 更新任务进度。客户端刷新或重连后会查询同一任务。图标采用 [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/)。
 
 账号、加盐密码哈希、可撤销的登录会话、日程、任务队列、邮件草稿和活动记录保存在 RDS。账号标识由 ECS 从登录会话解析，客户端提交的 actor 不参与授权。登录 Cookie 采用 Secure、HttpOnly、SameSite=Strict 和 7 天有效期。管理员可以打开「账号管理」创建其他账号。
 
