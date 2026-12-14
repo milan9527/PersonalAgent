@@ -15,6 +15,17 @@ function action(label,fn,cls='link'){
   const el=element('button',label,cls);el.type='button';el.onclick=fn;return el;
 }
 
+function progressText(state,progress={},created){
+  const stages={starting:'正在启动助理',memory:'正在检索相关记忆',analysis:'正在分析',review:'正在整理工具结果',saving:'正在保存答复'};
+  const parts=[state==='queued'?'等待执行':stages[progress.stage]||'正在执行'];
+  if(progress.step)parts.push('第 '+progress.step+' 步');
+  if(progress.tool)parts.push((progress.stage==='tool'?'正在调用：':'最近调用：')+(tools[progress.tool]||progress.tool));
+  if(progress.calls)parts.push('已调用工具 '+progress.calls+' 次');
+  const seconds=Math.floor((Date.now()-Date.parse(String(created).replace(' ','T').replace(/([+-]\d{2})$/,'$1:00')))/1000);
+  if(seconds>=0)parts.push('已用时 '+(seconds>=60?Math.floor(seconds/60)+' 分 ':'')+seconds%60+' 秒');
+  return parts.join(' · ');
+}
+
 export async function initChat({user,api,navigate,addProposals,agenda}){
   const sessionKey='personal-dsh-session'+(user?'-'+user.id:'');
   const output=$('#chat-output'),input=$('#request'),status=$('#chat-status'),search=$('#thread-search');
@@ -66,7 +77,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     }catch(error){if(version===indexVersion)$('#thread-status').textContent=error.message;return [];}
     finally{if(version===indexVersion)$('#more-threads').disabled=false;}
   }
-  function turn(prompt,result={},state='done'){
+  function turn(prompt,result={},state='done',created){
     const item=element('article','','chat-turn');
     const marker=/\n\n附件（我的文件）：([0-9a-f-]{36}) (.+)\n请用 read_document 阅读这个文件。$/u.exec(prompt);
     const bubble=element('p',marker?prompt.slice(0,marker.index):prompt,'user-message');
@@ -78,7 +89,8 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     }
     item.append(bubble);
     if(state!=='done'){
-      item.append(element('p',state==='failed'?(result.error||'本次请求失败。'):'助理正在处理…',state==='failed'?'warning':'chat-progress'));
+      const message=element('p',state==='failed'?(result.error||'本次请求失败。'):progressText(state,result.progress,created),state==='failed'?'warning':'chat-progress');
+      message.setAttribute('role','status');item.append(message);
       return item;
     }
     const answer=element('div','','answer');answer.append(assistantReply(result));
@@ -112,22 +124,31 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     try{
       const page=await request('messages',{id,before:append?older:null});
       if(version!==transcriptVersion||id!==sid)return;
+      if(status.textContent==='会话连接中断，正在重新加载记录…')status.textContent='';
+      const followBottom=!output.childElementCount||output.scrollHeight-output.scrollTop-output.clientHeight<50;
       const items=page.items.slice().reverse(),fragment=document.createDocumentFragment();
-      for(const m of items)fragment.append(turn(m.prompt,m.result||{},m.status));
+      for(const m of items)fragment.append(turn(m.prompt,m.result||{},m.status,m.created));
       older=page.next;$('#older-turns').hidden=!older;
       if(append){
         const height=output.scrollHeight;output.prepend(fragment);output.scrollTop+=output.scrollHeight-height;
       }else{
         remotePending=items.some(m=>['queued','running'].includes(m.status));
         if(sending.has(id)&&!remotePending&&items.at(-1)?.prompt!==sending.get(id).prompt) {
-          fragment.append(turn(sending.get(id).prompt,{},'queued'));
+          const active=sending.get(id);fragment.append(turn(active.prompt,{},'queued',active.created));
         }
-        output.replaceChildren(fragment);output.scrollTop=output.scrollHeight;
+        output.replaceChildren(fragment);if(followBottom)output.scrollTop=output.scrollHeight;
         const latest=items.filter(m=>m.result?.reply).at(-1);
         lastReply=latest?.result.reply||'';speak.hidden=!lastReply||!window.speechSynthesis;
       }
       if(remotePending&&!sending.has(id))refreshTimer=setTimeout(()=>readThread(),2000);
-    }catch(error){if(version===transcriptVersion)status.textContent=error.message;}
+    }catch(error){
+      if(version===transcriptVersion){
+        status.textContent=error.message;
+        if(!append&&!sending.has(id)&&(remotePending||error instanceof TypeError||error.name==='AbortError'||error.status>=500)){
+          status.textContent='会话连接中断，正在重新加载记录…';refreshTimer=setTimeout(()=>readThread(),3000);
+        }
+      }
+    }
     finally{if(version===transcriptVersion){historyLoading=false;$('#older-turns').disabled=false;setControls();}}
   }
   async function select(id){
@@ -222,13 +243,19 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
       catch(error){status.textContent=error.message;return;}
       finally{creating=false;setControls();}
     }
-    const id=sid,flight={prompt};transcriptVersion++;
+    const id=sid,flight={prompt,created:new Date().toISOString()};transcriptVersion++;
     attachments.delete(originalId);showAttachment();sending.set(id,flight);setControls();input.value='';unsent.delete(id);status.textContent='';
-    const pending=turn(prompt,{},'queued');output.append(pending);output.scrollTop=output.scrollHeight;
+    const pending=turn(prompt,{},'queued',flight.created);output.append(pending);output.scrollTop=output.scrollHeight;
     try{
       const args={prompt,sessionId:id,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
       let result;
-      if(user)result=await api('assistant',args);
+      if(user)result=await api('assistant',{...args,requestId:crypto.randomUUID()},job=>{
+        if(sid!==id)return;
+        const message=output.querySelector('.chat-turn:last-child .chat-progress');
+        if(!message)return;
+        if(job.reconnecting)message.textContent='连接中断，正在重新查询任务进度…';
+        else message.textContent=progressText(job.status,job.result?.progress,job.created||flight.created);
+      });
       else{
         args.agenda=await agenda();
         const r=await fetch('/api/assistant',{method:'POST',headers:{'Content-Type':'application/json','X-Assistant-Token':$('#access-token').value},body:JSON.stringify(args)});

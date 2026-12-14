@@ -1,5 +1,6 @@
 """Exercise the official dsh process with a scripted, local Messages endpoint."""
 import json
+from io import BytesIO
 import os
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from urllib.request import Request, urlopen
 from deepseek_harness.errors import HarnessError
 
-from backend.api import Api
+from backend.api import Api, invoke, read_runtime
 from harness import agent
 from harness.runtime import Runtime
 
@@ -98,3 +99,19 @@ class Integration(unittest.TestCase):
             retry = agent.run_turn("继续原会话", "UTC", None, [], api_key="local-fixture", session_id=first["sessionId"])
             self.assertEqual(retry["sessionId"], first["sessionId"])
             self.assertIn("早上九", json.dumps(model.requests[-1]["messages"], ensure_ascii=False))
+
+    def test_chat_stream_reports_real_steps_and_tools_before_final_result(self):
+        model, url = self.serve(Messages)
+        model.requests = []
+        _, rt = self.serve(Runtime)
+        with tempfile.TemporaryDirectory() as directory, patch.object(agent, "STATE", Path(directory)), patch.dict(
+                os.environ, {"DEEPSEEK_API_KEY":"local", "DEEPSEEK_BASE_URL":url, "LOCAL_RUNTIME_URL":rt}):
+            events = []
+            result = invoke({"prompt":"在上午安排半小时复盘"},str(uuid.uuid4()),events.append)
+            self.assertEqual([e["tool"] for e in events if e.get("stage")=="tool"],result["tools"])
+            self.assertEqual(result["tools"],["find_free_slots","propose_event"])
+            self.assertEqual(events[-1],{"stage":"saving"})
+            self.assertEqual([e["step"] for e in events if e.get("stage")=="analysis"],[1,2,3])
+            self.assertTrue(all(set(e)<={"stage","step","tool"} for e in events))
+        with self.assertRaises(ConnectionError):
+            read_runtime(BytesIO(b'data: {"heartbeat":true}\n\n'),"text/event-stream",lambda _: None)

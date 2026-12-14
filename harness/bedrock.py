@@ -8,6 +8,7 @@ import uuid
 from http.server import ThreadingHTTPServer
 
 import boto3
+from botocore.config import Config
 from harness import telemetry
 from http_json import JsonHandler
 
@@ -129,7 +130,7 @@ class Messages(JsonHandler):
         try:
             first_tool = "skill_a_stock_data" if self.path.startswith(STOCK_ROUTE+"/") else None
             req = converse_request(self.read_json(), model, first_tool)
-            stream = boto3.client("bedrock-runtime").converse_stream(**req)["stream"]
+            stream = boto3.client("bedrock-runtime", config=Config(read_timeout=180)).converse_stream(**req)["stream"]
         except Exception as exc:
             telemetry.failed(span, type(exc).__name__)
             logging.warning("Bedrock request failed: %s", getattr(exc, "response", {}).get("Error", {}).get("Code",type(exc).__name__))

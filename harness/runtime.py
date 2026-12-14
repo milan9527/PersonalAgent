@@ -2,6 +2,9 @@
 import os
 import uuid
 import logging
+import json
+import threading
+from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 
 import boto3
@@ -10,7 +13,7 @@ from deepseek_harness.errors import HarnessError
 
 from http_json import JsonHandler, runtime_session_id
 from harness import personal, bedrock, documents, telemetry
-from harness.agent import STATE, TURN_LOCK, checked_request, run_turn
+from harness.agent import STATE, TURN_LOCK, checked_request, run_turn, TurnTimeout
 
 
 class Runtime(JsonHandler):
@@ -41,27 +44,77 @@ class Runtime(JsonHandler):
         if not TURN_LOCK.acquire(blocking=False):
             return self.send_json(409, {"error": "本会话还有请求正在运行。"})
         try:
-            with telemetry.invocation(self.headers, action, session_id) as span:
+            with self.chat_stream(action), telemetry.invocation(self.headers, action, session_id) as span:
                 try:
                     return self.execute(body, action, args, actor, session_id)
                 except HarnessError as exc:
-                    # The Harness may have executed tools already. Return a job
-                    # error so the transport does not automatically replay it.
                     telemetry.failed(span,type(exc).__name__)
                     logging.warning("Harness turn failed: %s",type(exc).__name__)
-                    return self.send_json(200,{"error":"本轮对话未完成，可在当前会话中重试。"})
+                    return self.finish_chat({"error":str(exc) if isinstance(exc, TurnTimeout) else "本轮分析未完成，可在当前会话继续。"})
                 except (FileNotFoundError, ValueError) as exc:
-                    if action=="chat":raise
                     telemetry.failed(span,type(exc).__name__)
+                    if action == "chat":
+                        return self.finish_chat({"error":"读取会话或资料失败，请在此会话重试。"})
                     message="文件或上传记录不存在，请刷新后重试。" if isinstance(exc,FileNotFoundError) else str(exc)
                     return self.send_json(200,{"error":message})
                 except Exception as exc:
                     code = exc.response["Error"]["Code"] if isinstance(exc, ClientError) else type(exc).__name__
                     telemetry.failed(span, code)
                     logging.warning("Runtime request failed: %s", code)
-                    return self.send_json(502, {"error": "Harness 未完成请求，请检查模型和运行日志。"})
+                    if action == "chat":
+                        return self.finish_chat({"error":"运行服务未完成本轮请求，可在当前会话继续。"})
+                    return self.send_json(502, {"error":"运行服务未完成请求。"})
         finally:
             TURN_LOCK.release()
+
+    @contextmanager
+    def chat_stream(self, action):
+        self.emit = None
+        if action != "chat" or "text/event-stream" not in self.headers.get("Accept", ""):
+            yield
+            return
+        self.send_response(200)
+        self.send_header("Content-Type","text/event-stream")
+        self.send_header("Cache-Control","no-store")
+        self.end_headers()
+        lock = threading.Lock()
+        stopped = threading.Event()
+
+        def emit(kind, value):
+            with lock:
+                if stopped.is_set():
+                    return
+                try:
+                    frame = json.dumps({kind:value}, ensure_ascii=False)
+                    self.wfile.write(("data: " + frame + "\n\n").encode())
+                    self.wfile.flush()
+                except OSError:
+                    stopped.set()
+                if kind == "result":
+                    stopped.set()
+
+        def heartbeat():
+            while not stopped.wait(15):
+                emit("heartbeat", True)
+
+        self.emit = emit
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stopped.set()
+            thread.join()
+            self.emit = None
+
+    def progress(self, stage, **details):
+        if self.emit:
+            self.emit("progress", {"stage":stage, **details})
+
+    def finish_chat(self, result):
+        if self.emit:
+            return self.emit("result", result)
+        return self.send_json(200, result)
 
     def execute(self, body, action, args, actor, session_id):
         if action.startswith("extensions."):
@@ -103,6 +156,7 @@ class Runtime(JsonHandler):
         memories=[]
         memory_warning=""
         if mid:
+            self.progress("memory")
             try:memories=personal.memory("memory.search",actor,mid,body)["records"]
             except Exception as exc:
                 logging.warning("Memory retrieval: %s",type(exc).__name__)
@@ -112,7 +166,9 @@ class Runtime(JsonHandler):
         if body.get("projectId"):
             from harness import projects
             project_info,refs=projects.context(STATE/actor,body["projectId"])
-        response = run_turn(*args, api_key=key, session_id=session_id, actor=actor, memories=memories, inbox=body.get("inbox",[]), runtime_id=body.get("runtimeId",""), project_info=project_info)
+        self.progress("starting")
+        response = run_turn(*args, api_key=key, session_id=session_id, actor=actor, memories=memories, inbox=body.get("inbox",[]), runtime_id=body.get("runtimeId",""), project_info=project_info, progress=self.progress if self.emit else None)
+        self.progress("saving")
         outcomes=response.pop("memoryToolResults",[])
         if refs:response["projectSources"]=refs
         if mid and not body.get("background"):
@@ -121,7 +177,7 @@ class Runtime(JsonHandler):
                 logging.warning("Memory event: %s",type(exc).__name__)
                 memory_warning+="本轮对话未写入自动记忆提取队列。"
         if memory_warning:response["memoryWarning"]=memory_warning
-        self.send_json(200, response)
+        return self.finish_chat(response)
 
 
 if __name__ == "__main__":

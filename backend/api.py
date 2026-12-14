@@ -48,7 +48,20 @@ def runtime_trace(conversation):
             logging.warning("ECS trace export failed: %s", type(exc).__name__)
 
 
-def invoke(payload, session_id):
+def read_runtime(stream, content_type, on_progress):
+    if "text/event-stream" not in content_type:
+        return json.load(stream)
+    for line in iter(stream.readline, b""):
+        if line.startswith(b"data:"):
+            frame = json.loads(line[5:])
+            if "result" in frame:
+                return frame["result"]
+            if on_progress:
+                on_progress(frame.get("progress", {}))
+    raise ConnectionError("Runtime stream ended before the final result")
+
+
+def invoke(payload, session_id, on_progress=None):
     if os.getenv("DB_HOST") and payload.get("actor"):
         with users.connect() as db:
             account = db.execute("SELECT 1 FROM accounts WHERE id=%s",(payload["actor"],)).fetchone()
@@ -61,19 +74,21 @@ def invoke(payload, session_id):
         session_id = runtime_session_id(session_id, release)
     if not local_url:
         payload = {**payload, "runtimeId":os.environ["RUNTIME_ARN"].rsplit("/",1)[-1]}
+    accept = "text/event-stream" if on_progress else "application/json"
+    timeout = 810 if on_progress else 160
     data = json.dumps(payload).encode()
     if local_url:
-        req = Request(local_url + "/invocations", data, {"Content-Type": "application/json",
+        req = Request(local_url + "/invocations", data, {"Content-Type": "application/json", "Accept":accept,
                       "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": session_id})
-        with urlopen(req, timeout=160) as res:
-            return json.load(res)
-    client = boto3.client("bedrock-agentcore", config=Config(read_timeout=160, retries={"total_max_attempts": 1}))
+        with urlopen(req, timeout=timeout) as res:
+            return read_runtime(res, res.headers.get("Content-Type",""), on_progress)
+    client = boto3.client("bedrock-agentcore", config=Config(read_timeout=timeout, retries={"total_max_attempts": 1}))
     with runtime_trace(payload.get("conversationId",session_id)) as trace_headers:
         res = client.invoke_agent_runtime(agentRuntimeArn=os.environ["RUNTIME_ARN"],
                   runtimeSessionId=session_id, qualifier="DEFAULT", contentType="application/json",
-                  accept="application/json", payload=data, **trace_headers)
+                  accept=accept, payload=data, **trace_headers)
         with res["response"] as stream:
-            return json.loads(stream.read())
+            return read_runtime(stream, res.get("contentType",""), on_progress)
 
 
 
@@ -292,7 +307,7 @@ class Api(JsonHandler):
                 db.commit()
                 return self.send_json(200,{"value":value})
             if path=="/api/job":
-                job=db.execute("SELECT status,result FROM assistant_jobs WHERE id=%s AND actor=%s",(uuid.UUID(body["id"]),actor)).fetchone()
+                job=db.execute("SELECT status,result,created::text FROM assistant_jobs WHERE id=%s AND actor=%s",(uuid.UUID(body["id"]),actor)).fetchone()
                 return self.send_json(200,job) if job else self.send_json(404,{"error":"任务不存在。"})
             if path=="/api/channel-drafts":
                 result=channels.drafts(db,actor,body)
@@ -339,8 +354,10 @@ class Api(JsonHandler):
                 rows=db.execute("SELECT id::text,prompt,due::text,repeat_days,on_mail FROM routines WHERE actor=%s ORDER BY due",(actor,)).fetchall()
                 db.commit()
                 return self.send_json(200,{"items":rows})
+            request_id=None
             if path=="/api/assistant":
                 prior=body.get("sessionId")
+                if prior:request_id=body.get("requestId")
                 sid=users.conversation(db,actor,prior)
                 payload={"actor":actor,"prompt":body["prompt"],"timeZone":body.get("timeZone","UTC"),"sessionId":prior,
                          "agenda":users.entries(db,actor,"events")}
@@ -352,13 +369,34 @@ class Api(JsonHandler):
                 payload["actor"]=actor
                 sid=str(uuid.uuid5(uuid.UUID(actor),"personal-library-v3"))
             else: return self.send_json(404,{})
-            job=uuid.uuid4()
-            db.execute("INSERT INTO assistant_jobs(id,actor,sid,payload) VALUES(%s,%s,%s,%s)",(job,actor,sid,Jsonb(payload)))
+            job=uuid.UUID(str(request_id)) if request_id else uuid.uuid4()
+            inserted=db.execute("INSERT INTO assistant_jobs(id,actor,sid,payload) VALUES(%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING",
+                                (job,actor,sid,Jsonb(payload)))
+            if not inserted.rowcount and not db.execute(
+                    "SELECT 1 FROM assistant_jobs WHERE id=%s AND actor=%s AND sid=%s AND payload->>'prompt'=%s",
+                    (job,actor,sid,payload.get("prompt"))).fetchone():
+                return self.send_json(409,{"error":"提交编号已被使用，请重新提交。"})
             db.commit()
         return self.send_json(202,{"job":str(job)})
 
 
 stopping = threading.Event()
+
+
+def job_progress(job_id):
+    state = {"stage":"starting", "calls":0}
+    def update(event):
+        state.update(event)
+        if event.get("stage") == "tool":
+            state["calls"] += 1
+        state["updated"] = int(time.time())
+        try:
+            with users.connect() as db:
+                db.execute("UPDATE assistant_jobs SET result=%s WHERE id=%s AND status='running'",
+                           (Jsonb({"progress":state}),job_id))
+        except Exception as exc:
+            logging.warning("Job progress update: %s",type(exc).__name__)
+    return update
 
 
 def jobs():
@@ -371,7 +409,8 @@ def jobs():
                                   AND started<now()-interval '15 minutes'""")
                     next_cleanup=time.monotonic()+60
                 db.execute("""UPDATE assistant_jobs SET status='failed',result='{"error":"任务中断，请重试。"}'::jsonb
-                              WHERE status='running' AND started<now()-interval '6 minutes'""")
+                              WHERE status='running' AND coalesce(to_timestamp((result->'progress'->>'updated')::double precision),started)
+                                    <now()-interval '6 minutes'""")
                 row=db.execute("""SELECT * FROM assistant_jobs j WHERE status='queued' AND NOT EXISTS (
                                  SELECT 1 FROM assistant_jobs earlier WHERE earlier.sid=j.sid AND earlier.status IN ('queued','running')
                                  AND (earlier.created,earlier.id)<(j.created,j.id)) ORDER BY created,id
@@ -394,14 +433,16 @@ def jobs():
                             payload["sessionId"]=str(row["sid"]) if prior else None
                             snapshot=db.execute("SELECT value FROM entries WHERE actor=%s AND kind='mail' AND key='inbox'",(actor,)).fetchone()
                             payload["inbox"]=snapshot["value"] if snapshot else []
-                    result=invoke(row["payload"],str(row["sid"]))
+                    progress=job_progress(row["id"]) if "prompt" in row["payload"] else None
+                    result=invoke(row["payload"],str(row["sid"]),progress)
                 except Exception as exc:
                     logging.warning("Invoke: %s",getattr(exc,"response",{}).get("Error",{}).get("Message",type(exc).__name__))
                     result={"error":"助理未能完成请求，请重试。"}
                 with users.connect() as db:
-                    db.execute("""UPDATE assistant_jobs SET status=%s,result=%s,
-                               payload=payload-'binary'-'content'-'text'-'inbox' WHERE id=%s""",
+                    finished=db.execute("""UPDATE assistant_jobs SET status=%s,result=%s,
+                               payload=payload-'binary'-'content'-'text'-'inbox' WHERE id=%s AND status='running'""",
                                ("failed" if result.get("error") else "done",Jsonb(result),row["id"]))
+                    if not finished.rowcount:continue
                     channels.save_drafts(db,actor,result)
                     for draft in result.get("emails",[]):
                         db.execute("INSERT INTO entries VALUES(%s,'outbox',%s,%s) ON CONFLICT DO NOTHING",

@@ -3,22 +3,42 @@ import {projectsView,briefsView} from './workspaces.js';
 import {renderCapabilities} from './capabilities.js';
 import { renderChannels } from './channels.js';
 import {openDocument,downloadDocument,merchantLinks,assistantReply,uploadDocument} from './documents.js';
-export async function api(path, body = {}) {
-  const res = await fetch('/api/' + path, {method:'POST', credentials:'same-origin',
-    headers:{'Content-Type':'application/json','X-Personal-Request':'1'}, body:JSON.stringify(body)});
-  if (res.status === 401 && path !== 'login') { location.reload(); throw new Error('请重新登录。'); }
-  const result = await res.json();
-  if (!res.ok || result.error) throw new Error(result.error || '请求失败。');
-  if (result.job) {
-    for (let attempt=0; attempt<190; attempt++) {
-      await new Promise(resolve=>setTimeout(resolve,1200));
-      const job=await api('job',{id:result.job});
-      if (job.status === 'done') return job.result;
-      if (job.status === 'failed') throw new Error(job.result?.error || '任务失败。');
+async function request(path, body, polling=false) {
+  const controller=new AbortController();
+  const timeout=polling?setTimeout(()=>controller.abort(),30000):null;
+  try{
+    const res=await fetch('/api/'+path,{method:'POST',credentials:'same-origin',signal:controller.signal,
+      headers:{'Content-Type':'application/json','X-Personal-Request':'1'},body:JSON.stringify(body)});
+    if(res.status===401 && path!=='login'){location.reload();throw new Error('请重新登录。');}
+    const result=await res.json().catch(()=>{throw Object.assign(new Error('未收到完整的服务响应。'),{status:res.ok?502:res.status});});
+    if(!res.ok||result.error)throw Object.assign(new Error(result.error||'请求失败。'),{status:res.status});
+    return result;
+  }finally{clearTimeout(timeout);}
+}
+
+export async function api(path,body={},onProgress){
+  // Retries address an existing job or an idempotent chat submission.
+  async function waitForResponse(endpoint,payload){
+    let delay=1200;
+    for(;;){
+      try{return await request(endpoint,payload,true);}
+      catch(error){
+        if(!(error instanceof TypeError)&&error.name!=='AbortError'&&error.status!==429&&!(error.status>=500))throw error;
+        onProgress?.({reconnecting:true});
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        delay=Math.min(delay*2,8000);
+      }
     }
-    throw new Error('任务仍在后台，请稍后查看活动记录。');
   }
-  return result;
+  const result=path==='assistant'&&body.requestId?await waitForResponse(path,body):await request(path,body);
+  if(!result.job)return result;
+  for(;;){
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    const job=await waitForResponse('job',{id:result.job});
+    if(job.status==='done')return job.result;
+    if(job.status==='failed')throw new Error(job.result?.error||'任务失败。');
+    onProgress?.(job);
+  }
 }
 
 export function cloudStore() {

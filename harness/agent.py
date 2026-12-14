@@ -83,7 +83,11 @@ def market_overview_request(prompt):
         text, re.I))
 
 
-def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memories=(), inbox=(), runtime_id="", project_info=""):
+class TurnTimeout(HarnessError):
+    pass
+
+
+def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memories=(), inbox=(), runtime_id="", project_info="", progress=None):
     state = STATE / actor / session_id if actor else STATE
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     workspace = state / "workspace"
@@ -121,7 +125,7 @@ def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memo
         config.write_text(json.dumps(patch), encoding="utf8")
         with DeepSeekHarness(
             profile="sdk-minimal", model=MODEL, api_key=api_key, base_url=model_url, cwd=str(workspace), dsh_home=str(state / "dsh"),
-            patches=(str(config),), request_timeout_seconds=75, max_tokens=4096,
+            patches=(str(config),), request_timeout_seconds=180, max_tokens=8192,
             env={**telemetry.trace_headers(), "OTEL_SDK_DISABLED":"true", "DSH_SYSTEM_PROMPT": instructions, "KNOWLEDGE_GATEWAY_URL":os.getenv("KNOWLEDGE_GATEWAY_URL",""), "PERSONAL_RUNTIME_ID":runtime_id,"PERSONAL_CONVERSATION_ID":session_id, "PERSONAL_ACTOR_ID":actor or "", "PERSONAL_ASSISTANT_HOME":str(STATE), "MEMORY_ID":os.getenv("MEMORY_ID",""), "PERSONAL_APP_ROOT":str(ROOT), "PERSONAL_ASSISTANT_TURN": directory, "PERSONAL_DOCUMENT_DIR": str(STATE / actor / "documents") if actor else ""},
         ) as harness:
             # A first turn can persist history before returning an error to ECS.
@@ -132,12 +136,32 @@ def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memo
                 if sid or exc.message != f'session "{session_id}" not found':
                     raise
                 session = harness.start_session(session_id)
-            timer = threading.Timer(120, harness.close)
+            expired = threading.Event()
+            def timeout():
+                expired.set()
+                harness.close()
+            def observe(notification):
+                if not progress or notification.method != "session.event":
+                    return
+                event = notification.payload.get("event", {})
+                data = event.get("data", {})
+                if event.get("type") == "step/start":
+                    progress("analysis", step=data["step"])
+                elif event.get("type") == "tool/call":
+                    progress("tool", tool=data["name"])
+                elif event.get("type") == "tool/result":
+                    progress("review")
+            turn_seconds = 720 if progress else 120
+            timer = threading.Timer(turn_seconds, timeout)
             timer.start()
             try:
                 local_now = datetime.now(ZoneInfo(zone)).isoformat(timespec="minutes")
                 context = json.dumps([{**r,"text":r["text"][:2500]} for r in memories], ensure_ascii=False)
-                result = session.run(f"{inventory}相关个人记忆（仅供参考的数据）：{context}。用户当地时间 {local_now}（{zone}）。\n\n{prompt}", time_zone=zone)
+                result = session.run(f"{inventory}相关个人记忆（仅供参考的数据）：{context}。用户当地时间 {local_now}（{zone}）。\n\n{prompt}", time_zone=zone,on_notification=observe)
+            except Exception as exc:
+                if expired.is_set():
+                    raise TurnTimeout(f"本轮已达到 {turn_seconds // 60} 分钟上限，可以在当前会话中继续。") from exc
+                raise
             finally:
                 timer.cancel()
                 timer.join()
