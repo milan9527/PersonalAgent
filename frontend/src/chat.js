@@ -1,3 +1,4 @@
+import {initMentions} from './mentions.js';
 import {sourcePreview} from './workspaces.js';
 import {acceptSharedText} from './android-client.js';
 import {assistantReply,merchantLinks,uploadDocument,openDocument} from './documents.js';
@@ -36,8 +37,10 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
   let historyLoading=false,remotePending=false,creating=false,composing=false,lastReply='';
   const sending=new Map(),titles=new Map(),unsent=new Map(),attachments=new Map();
   const initialId=sessionStorage.getItem(sessionKey)||(user&&localStorage.getItem(sessionKey));
+  const mentions = user ? initMentions(input, api) : null;
   function setControls(){
     const blocked=creating||composing||historyLoading||remotePending||sending.has(sid);
+    if(blocked)mentions?.close();
     input.readOnly=blocked;$('#send-chat').disabled=blocked;newChat.disabled=creating||(!user&&sending.size>0);
     $('#choose-attachment').disabled=blocked;
     $('#chat-inbox').disabled=blocked;
@@ -168,6 +171,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     finally{if(version===transcriptVersion){historyLoading=false;$('#older-turns').disabled=false;setControls();}}
   }
   async function select(id){
+    mentions?.close();
     if(sid!==id){unsent.set(sid,input.value);input.value=unsent.get(id)||'';}
     sid=id;transcriptVersion++;clearTimeout(refreshTimer);
     remotePending=false;historyLoading=Boolean(user&&id);lastReply='';speak.hidden=true;

@@ -41,6 +41,7 @@
         <button id="older-turns" class="link" type="button" hidden>查看更早消息</button>
         <div id="chat-output" role="log" aria-live="polite"></div>
         <p id="chat-status" role="status"></p><form id="chat-form"><label class="sr-only" for="request">发消息给助理</label><div class="composer-box">
+          <div id="mention-picker" hidden><div id="mention-options" role="listbox" aria-label="可点名的子 Agent"></div><div id="mention-feedback" role="status"></div></div>
           <textarea id="request" rows="3" required maxlength="12000" placeholder="问个问题，写一份报告，或让助理帮你处理邮件…"></textarea>
           <label for="access-token">个人访问令牌<input type="password" id="access-token" required autocomplete="off"></label>
           <div id="chat-attachment" hidden></div><div class="compose-actions"><div><button type="button" id="choose-attachment" class="link" data-online>添加文件</button><input type="file" id="attach-file" hidden><button type="button" id="dictate" class="icon-button" hidden title="语音输入" aria-label="语音输入"><i class="bi bi-mic" aria-hidden="true"></i></button><button type="button" class="link" id="speak" hidden>朗读回复</button></div><button class="primary" id="send-chat">发送 <i class="bi bi-arrow-up-right" aria-hidden="true"></i></button></div>

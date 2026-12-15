@@ -182,10 +182,12 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
                     prompt += "\n本次授权的文件：" + json.dumps(refs, ensure_ascii=False)
             if team and team.automatic:
                 enabled["tools"]["delegate_agents"] = {}
-                enabled["delegates"] = [{"id":k, "name":v["name"], "description":v.get("when") or v["instructions"][:480]}
+                enabled["delegates"] = [{"id":k, "name":v["name"], "description":v["instructions"][:480],
+                                         **({"when":v["when"]} if v.get("when") else {})}
                                         for k,v in team.automatic.items()]
                 inventory += ("可用子 Agent：" + json.dumps(enabled["delegates"],ensure_ascii=False)
-                              + "。按职责匹配本轮请求，适合时调用 delegate_agents，可一起委派独立任务，收到结果后综合答复。\n")
+                              + "。用户无需点名。若本轮任务明确符合某个子 Agent 的职责及其调用条件，先用 delegate_agents "
+                                "委派给匹配的角色，再根据实际返回结果答复。多个独立任务可以合并委派。没有匹配任务时直接回答。\n")
             if delegated:
                 inventory += "用户点名的子 Agent 已执行。根据以下返回的数据和错误汇总答复：" + json.dumps(delegated,ensure_ascii=False) + "\n"
 

@@ -63,6 +63,23 @@ def save(folder, name, mode, file_id=None):
 
 
 class SubagentTest(unittest.TestCase):
+    def test_picker_and_routing_use_account_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, other = Path(directory)/"first", Path(directory)/"other"
+            short = save(first,"采购","auto")
+            long = save(first,"采购 2","mention")
+            save(first,"停用角色","off")
+            save(other,"私有角色","auto")
+            items = subagents.manage(first,"agents.mentions",{})["items"]
+            self.assertEqual({a["id"] for a in items}, {short,long})
+            roles = subagents.profiles(first)
+            mentioned, automatic = subagents.selected_profiles(roles,"请＠采购 2，检查条款。")
+            self.assertEqual(set(mentioned),{long})
+            self.assertEqual(set(automatic),{short})
+            mentioned, automatic = subagents.selected_profiles(roles,"核对采购订单。")
+            self.assertFalse(mentioned)
+            self.assertEqual(set(automatic),{short})
+
     def test_sentence_generation_and_retries(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)

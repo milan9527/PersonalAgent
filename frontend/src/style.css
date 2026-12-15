@@ -247,3 +247,10 @@ body[data-view=chat] #primary-column>*{width:100%}body[data-view=chat]:not(.offl
 .agent-options>summary{cursor:pointer;font-weight:600}
 .agent-options[open]>fieldset,.agent-options[open]>label{margin-top:.6rem}
 .agent-editor>div>label+label{margin-top:.65rem}
+.composer-box{position:relative}
+#mention-picker{position:absolute;z-index:4;bottom:calc(100% + 5px);left:0;width:min(100%,28rem);background:white;border:1px solid var(--line);border-radius:10px;box-shadow:0 5px 18px #18332324;overflow:hidden}
+#mention-options{max-height:min(15rem,30dvh);overflow-y:auto;overscroll-behavior:contain}
+#mention-options [role=option]{cursor:pointer;padding:8px 12px;display:grid;gap:2px}
+#mention-options [role=option]:hover,#mention-options [aria-selected=true]{background:var(--tint)}
+#mention-options small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--quiet)}
+#mention-feedback:not(:empty){padding:10px 12px;color:var(--quiet)}#mention-feedback a{color:var(--green);margin-left:.5em}

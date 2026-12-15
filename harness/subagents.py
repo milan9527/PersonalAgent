@@ -70,6 +70,9 @@ def generate(folder, body, compose):
 
 
 def manage(folder, action, body):
+    if action == "agents.mentions":
+        return {"items":[{"id":item["id"], "name":item["name"], "description":item["instructions"][:100]}
+                         for item in profiles(folder).values() if item["mode"] != "off"]}
     enabled = registry.snapshot(folder)
     tools = sorted(READ_TOOLS.intersection(enabled["tools"]))
     skills = sorted(enabled["skills"])
@@ -165,10 +168,14 @@ def selected_profiles(items, message):
     # Do not interpret a file's title or the application's attachment instructions as a mention.
     question = message.split("\n\n附件（我的文件）：", 1)[0]
     mentioned = {}
-    for key, item in items.items():
-        pattern = r"@" + re.escape(item["name"]) + r"(?=$|[\s,:;!?，。：；、！？])"
-        if item["mode"] != "off" and re.search(pattern, question, re.I):
-            mentioned[key] = item
+    # Generated names may share a prefix, e.g. "采购" and "采购 2".
+    enabled = sorted((item for item in items.values() if item["mode"] != "off"),
+                     key=lambda item:len(item["name"]), reverse=True)
+    if enabled:
+        names = "|".join("(" + re.escape(item["name"]) + ")" for item in enabled)
+        for match in re.finditer(r"[@＠](?:" + names + r")(?=$|[\s,:;!?，。：；、！？])", question, re.I):
+            item = enabled[match.lastindex - 1]
+            mentioned[item["id"]] = item
     return mentioned, {k:v for k,v in items.items() if v["mode"] == "auto" and k not in mentioned}
 
 

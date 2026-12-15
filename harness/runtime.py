@@ -131,7 +131,7 @@ class Runtime(JsonHandler):
         return os.environ["DEEPSEEK_API_KEY"]
 
     def execute(self, body, action, args, actor, session_id):
-        if action in ("agents.list","agents.generate","agents.save","agents.delete"):
+        if action in ("agents.list","agents.mentions","agents.generate","agents.save","agents.delete"):
             from harness import subagents
             try:
                 if action == "agents.generate":

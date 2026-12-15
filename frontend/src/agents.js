@@ -14,7 +14,8 @@ export async function agentsView(panel, feedback, api, button, current, refresh)
   const call = (op, data = {}) => api('personal', {action:'agents.' + op, ...data});
   const catalog = await call('list');
   if (!current()) return;
-  feedback.textContent = catalog.items.length ? '' : '创建子 Agent 后，可以在对话里用 @名称 点名。每次执行都有独立的对话上下文。';
+  document.dispatchEvent(new CustomEvent('workspace:agent-list', {detail:catalog.items}));
+  feedback.textContent = catalog.items.length ? '' : '创建子 Agent 后，主助理会按职责自动委派，也可以在对话里输入 @ 点名。';
 
   function edit(item) {
     panel.replaceChildren();
@@ -121,6 +122,7 @@ export async function agentsView(panel, feedback, api, button, current, refresh)
           info.textContent = fromDocument ? '正在阅读文档并生成 Agent…' : '正在生成 Agent…';
           await call('generate', {id, definition, ...(fromDocument ? {fileId:documentSelect.value} : {text:description.value.trim()})});
         }
+        document.dispatchEvent(new Event('workspace:agents-changed'));
         if (current()) await refresh();
       } catch (error) { info.textContent = error.message; }
       finally { controls.forEach(el => { el.disabled = false; }); form.removeAttribute('aria-busy'); }
@@ -137,7 +139,9 @@ export async function agentsView(panel, feedback, api, button, current, refresh)
     }));
     card.append(button('编辑', () => edit(item)),button('删除', async () => {
       if (!window.confirm('删除「' + item.name + '」？')) return;
-      await call('delete',{id:item.id,expected:item.version}); await refresh();
+      await call('delete',{id:item.id,expected:item.version});
+      document.dispatchEvent(new Event('workspace:agents-changed'));
+      await refresh();
     }));
     panel.append(card);
   }
