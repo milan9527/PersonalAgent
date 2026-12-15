@@ -220,7 +220,7 @@ class Team:
                     telemetry.failed(span, type(exc).__name__)
                     raise
             self.report(item, "done", reply=result["reply"][:12000], sources=result["sources"],
-                        documentSources=result.get("documentSources", []), tools=result["tools"])
+                        documentSources=result.get("documentSources", []), tools=result["tools"], usedSkills=result.get("usedSkills", []))
         except Exception as exc:
             logging.warning("Delegation failed: %s", type(exc).__name__)
             message = "子任务超时。" if isinstance(exc, TimeoutError) else f"子任务未完成（{type(exc).__name__}）。"

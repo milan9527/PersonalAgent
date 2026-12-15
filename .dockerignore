@@ -15,6 +15,7 @@
 !requirements.txt
 !harness/personal.py
 !harness/bedrock.py
+!harness/skill_routing.py
 !backend/users.py
 !harness/web.py
 !backend/mail.py

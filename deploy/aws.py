@@ -471,7 +471,7 @@ class Deployment:
         subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True)
         rt_image, rt_repo = self.image("runtime", "harness/Dockerfile", [
             "requirements.txt","harness/stock-requirements.txt","harness/stock_skill.py","harness/subagents.py","harness/registry.py","harness/capabilities.json", "harness/extensions.py", "harness/telemetry.py", "harness/aws-mcp-tools.json",
-            *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/http_json.py"])
+            *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/skill_routing.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/http_json.py"])
         api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/http_json.py"])
         runtime = self.runtime(rt_image, rt_repo, provider)
         self.transaction_search()
