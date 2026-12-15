@@ -2,8 +2,15 @@
 const bridge=window.PersonalAndroid;
 const pending=new Map();
 let receiveShare;
+const nativeVersion=/\bPersonalAssistantAndroid\/(\d+(?:\.\d+)+)\b/.exec(navigator.userAgent)?.[1];
+if(bridge || nativeVersion)document.documentElement.classList.add('android-client');
+if(nativeVersion){
+  for(const link of document.querySelectorAll('.android-update')){
+    link.href='/android/check-update';
+    link.querySelector('span').textContent='检查更新 · v'+nativeVersion;
+  }
+}
 if(bridge){
-  document.documentElement.classList.add('android-client');
   bridge.onmessage=async event=>{
     let data;
     try{data=JSON.parse(event.data);}catch{return;}

@@ -2,11 +2,11 @@
 
 PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户可以在网页或 Android 上继续对话，让助理查资料、处理文件、整理邮件和跟进日程。每个账号独立保存会话、文件和长期记忆。
 
-[打开工作区](https://agent.zhangwangshu.com/) · [下载 Android 客户端](https://agent.zhangwangshu.com/android/personal-assistant-1.0.1.apk) · [Android 构建说明](android/README.md)
+[打开工作区](https://agent.zhangwangshu.com/) · [下载 Android 客户端](https://agent.zhangwangshu.com/android/personal-assistant-1.1.0.apk) · [Android 构建说明](android/README.md)
 
 ## 实现
 
-- **客户端**采用 Vite 和 JavaScript。Android 通过 WebView 打开同一工作区，支持从系统分享菜单发送文字和链接，以及选择和保存文件。[网页代码](frontend/) · [共用模块](shared/)
+- **客户端**采用 Vite 和 JavaScript。Android 通过 WebView 打开同一工作区，支持从系统分享菜单发送文字和链接，以及选择和保存文件。登录页和侧栏可检查客户端更新。[网页代码](frontend/) · [共用模块](shared/)
 - **后端**采用 Python，在 ECS Fargate 上处理登录、任务队列、邮件和消息回调。客户端刷新后可以继续查看任务进度和结果。[后端代码](backend/)
 - **助理**在 AgentCore Runtime 内运行 DeepSeek Harness，由 Harness 恢复会话并调度工具，默认调用 Amazon Bedrock 上的 GPT-6.2 Astra。OpenTelemetry 将模型和工具调用追踪发送到 CloudWatch。[助理代码](harness/)
 

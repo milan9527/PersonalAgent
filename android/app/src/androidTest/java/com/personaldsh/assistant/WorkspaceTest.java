@@ -26,11 +26,14 @@ import org.junit.runner.RunWith;
 
 import java.io.ByteArrayOutputStream;
 import java.io.FileNotFoundException;
+import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.*;
 
@@ -99,15 +102,57 @@ public class WorkspaceTest {
         }
     }
 
+    @Test public void checkInstalledVersionFromLogin() throws Exception {
+        try (ActivityScenario<MainActivity> window = ActivityScenario.launch(MainActivity.class)) {
+            until(window, "document.querySelector('#login .android-update')?.pathname==='/android/check-update'"
+                    + " && !document.querySelector('#login').hidden");
+            tap(window, "#login .android-update");
+            long end = SystemClock.elapsedRealtime() + 45000;
+            while (SystemClock.elapsedRealtime() < end) {
+                android.view.accessibility.AccessibilityNodeInfo root = device.getUiAutomation().getRootInActiveWindow();
+                if (root != null && !root.findAccessibilityNodeInfosByText("当前已是最新版本").isEmpty()) return;
+                SystemClock.sleep(250);
+            }
+            fail("Manual update check did not report the installed release");
+        }
+    }
+
+    @Test public void verifiedDownloadIsReadableByInstallerAndRejectsWrongDigest() throws Exception {
+        android.content.Context context = device.getTargetContext();
+        UpdatePackage release = UpdatePackage.latest();
+        assertEquals(BuildConfig.VERSION_CODE, release.code);
+        assertEquals(BuildConfig.VERSION_NAME, release.version);
+        File apk = release.download(context, new AtomicBoolean(), percent -> {});
+        try {
+            Intent intent = UpdatePackage.installIntent(context, apk);
+            assertEquals(Intent.ACTION_VIEW, intent.getAction());
+            assertEquals("application/vnd.android.package-archive", intent.getType());
+            assertEquals("content", intent.getData().getScheme());
+            assertTrue((intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+            try (android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(intent.getData(), "r")) {
+                assertEquals(release.bytes, fd.getStatSize());
+            }
+            JSONObject corrupted = release.json().put("sha256",
+                    "0000000000000000000000000000000000000000000000000000000000000000");
+            try {
+                new UpdatePackage(corrupted).download(context, new AtomicBoolean(), percent -> {});
+                fail("Digest mismatch accepted");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage().contains("完整性"));
+            }
+        } finally { apk.delete(); }
+    }
+
     private Uri document(ContentResolver resolver, String name) {
         ContentValues info=new ContentValues();
         info.put(MediaStore.Downloads.DISPLAY_NAME,name);info.put(MediaStore.Downloads.MIME_TYPE,"text/plain");
         return resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,info);
     }
 
-    private void tapFileInput(ActivityScenario<MainActivity> window) throws Exception {
-        js(window,"document.querySelector('#doc-file').scrollIntoView({block:'center'});void 0");
-        String coordinates = js(window,"(()=>{const r=document.querySelector('#doc-file').getBoundingClientRect();"+
+    private void tap(ActivityScenario<MainActivity> window, String selector) throws Exception {
+        String target = "document.querySelector(" + JSONObject.quote(selector) + ")";
+        js(window,target + ".scrollIntoView({block:'center'});void 0");
+        String coordinates = js(window,"(()=>{const r=" + target + ".getBoundingClientRect();"+
                 "return {x:r.left+r.width/2,y:r.top+r.height/2,width:innerWidth}})()");
         JSONObject css = new JSONObject(coordinates);
         int[] origin = new int[2];
@@ -148,7 +193,7 @@ public class WorkspaceTest {
             js(window,"location.hash='files'");until(window,"!document.querySelector('#file-form').hidden");
             Instrumentation.ActivityMonitor open=picker(Intent.ACTION_OPEN_DOCUMENT,source);
             try {
-                tapFileInput(window);
+                tap(window,"#doc-file");
                 until(window,"document.querySelector('#doc-file').files.length===1");
             } finally { device.removeMonitor(open); }
             js(window,"document.querySelector('#file-form').requestSubmit()");

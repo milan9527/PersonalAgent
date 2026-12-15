@@ -39,9 +39,10 @@ import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "agent.zhangwangshu.com";
-    private static final String ORIGIN = "https://" + HOST;
+    static final String ORIGIN = "https://" + HOST;
     private static final int PICK_FILE = 11;
     private WebView web;
+    private AppUpdates updates;
     private ProgressBar progress;
     private LinearLayout offline;
     private DocumentExport export;
@@ -63,6 +64,7 @@ public final class MainActivity extends Activity {
             });
         }
         setContentView(root);
+        updates = new AppUpdates(this, state);
         web = new WebView(this); root.addView(web);
         web.setBackgroundColor(Color.rgb(248,250,247));
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -72,10 +74,12 @@ public final class MainActivity extends Activity {
         TextView title = new TextView(this); title.setText("暂时无法连接工作区"); title.setTextSize(21);
         TextView detail = new TextView(this); detail.setText("请检查网络连接，再试一次。"); detail.setPadding(0, dp(10), 0, dp(16));
         Button retry = new Button(this); retry.setText("重新连接"); retry.setOnClickListener(v -> web.loadUrl(ORIGIN + "/"));
-        offline.addView(title); offline.addView(detail); offline.addView(retry);
+        Button check = new Button(this); check.setText("检查客户端更新"); check.setOnClickListener(v -> updates.check(true));
+        offline.addView(title); offline.addView(detail); offline.addView(retry); offline.addView(check);
         offline.setVisibility(View.GONE); root.addView(offline);
 
         WebSettings settings = web.getSettings();
+        settings.setUserAgentString(settings.getUserAgentString() + " PersonalAssistantAndroid/" + BuildConfig.VERSION_NAME);
         settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -112,6 +116,10 @@ public final class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri url = req.getUrl();
+                if (trusted(url) && "/android/check-update".equals(url.getPath())) {
+                    if (req.isForMainFrame() && req.hasGesture() && trusted(Uri.parse(safeUrl()))) updates.check(true);
+                    return true;
+                }
                 if (trusted(url)) return false;
                 if (req.isForMainFrame() && req.hasGesture()) openExternal(url);
                 return true;
@@ -180,10 +188,11 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); readShare(intent); }
     @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state); web.saveState(state); state.putString("shareText", sharedText); state.putString("shareId", shareId);
+        super.onSaveInstanceState(state); updates.save(state); web.saveState(state); state.putString("shareText", sharedText); state.putString("shareId", shareId);
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == AppUpdates.INSTALL_SETTINGS) { updates.settingsReturned(); return; }
         Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (requestCode == DocumentExport.SAVE_DOCUMENT) export.finish(uri);
         if (requestCode == PICK_FILE && chosen != null) {
@@ -199,10 +208,11 @@ public final class MainActivity extends Activity {
             if (!"true".equals(value)) { if (web.canGoBack()) web.goBack(); else finish(); }
         });
     }
+    @Override protected void onStart() { super.onStart(); updates.check(false); }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); }
     @Override protected void onDestroy() {
         if (chosen != null) chosen.onReceiveValue(null);
-        activePage = null; web.stopLoading(); web.destroy(); export.close();
+        updates.close(); activePage = null; web.stopLoading(); web.destroy(); export.close();
         super.onDestroy();
     }
 }

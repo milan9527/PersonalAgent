@@ -234,7 +234,10 @@ body[data-view=chat] #primary-column>*{width:100%}body[data-view=chat]:not(.offl
 .android-download p{font-size:13px;color:var(--quiet);margin-top:5px}
 .login-inner .android-download{margin-top:22px;padding-top:15px;border-top:1px solid var(--line)}
 #welcome .android-download{flex:none;margin:14px clamp(18px,3vw,38px) 14px auto;padding:7px 17px 7px 7px;border-radius:12px;background:white}
-.android-client .android-download{display:none}
+.android-update,.android-client .android-download{display:none}
+.android-client .android-update{display:inline-flex;min-height:44px;align-self:flex-start}
+.login-inner .android-update{margin-top:12px}
+#sidebar .android-update{margin:0 18px}
 @media(max-width:680px){
   #welcome{flex-wrap:wrap}
   #welcome .android-download{margin:0 18px 18px}
