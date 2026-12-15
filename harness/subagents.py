@@ -141,8 +141,14 @@ def manage(folder, action, body):
 
 
 def access(profile, enabled):
+    skills = {k: v for k, v in enabled["skills"].items() if k in profile["skills"]}
+    if "a-stock-data" in skills:
+        # The role can use the skill's methods without separately publishing its
+        # leaf tools. An account-level revocation still takes effect on every turn.
+        adapters = {k: enabled["tools"][k] for k in ("a_stock_quote", "a_stock_kline") if k in enabled["tools"]}
+        skills["a-stock-data"] = {**skills["a-stock-data"], "adapters": adapters}
     return {"tools": {k: v for k, v in enabled["tools"].items() if k in READ_TOOLS and k in profile["tools"]},
-            "skills": {k: v for k, v in enabled["skills"].items() if k in profile["skills"]}}
+            "skills": skills}
 
 
 def prepare_documents(folder, destination, item, tools, attachment_id):

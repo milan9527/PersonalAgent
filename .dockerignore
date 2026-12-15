@@ -34,3 +34,5 @@
 !backend/channels.py
 !backend/conversations.py
 !backend/goals.py
+!harness/stock_skill.py
+!harness/stock-requirements.txt

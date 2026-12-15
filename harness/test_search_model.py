@@ -26,12 +26,13 @@ class Search(unittest.TestCase):
 
 
 class Converse(unittest.TestCase):
-    def test_market_routing_applies_only_to_current_overview_and_first_model_step(self):
-        for prompt in ("a股行情怎么样", "看 A 股行情", "看看今天的沪深大盘", "今天A股三大指数收盘如何？"):
-            self.assertTrue(agent.market_overview_request(prompt), prompt)
-        for prompt in ("什么是 A 股", "A股行情工具怎么卸载", "只用网页看A股行情", "上月A股行情",
-                       "A股贵州茅台行情", "不用工具，聊聊大盘", "看美股大盘", "看看"*6000):
-            self.assertFalse(agent.market_overview_request(prompt), prompt)
+    def test_market_routing_applies_to_data_and_only_the_first_model_step(self):
+        for prompt in ("看 A 股行情", "上月A股行情", "600519最近的现金流", "沪深龙虎榜", "A股公告"):
+            self.assertEqual(agent.stock_route(prompt), bedrock.STOCK_ROUTE, prompt)
+        for prompt in ("只用网页看A股行情", "只用附件做分析", "不用工具，聊聊大盘"):
+            self.assertIsNone(agent.stock_route(prompt), prompt)
+        for prompt in ("万华化学的销售毛利率呢", "那上一期呢", "看美股大盘", "A股行情工具怎么卸载"):
+            self.assertEqual(agent.stock_route(prompt), bedrock.STOCK_INTENT_ROUTE, prompt)
         tool = {"name":"skill_a_stock_data", "description":"查询行情", "input_schema":{"type":"object"}}
         body = {"max_tokens":256,
                 "tools":[tool], "messages":[{"role":"user", "content":"a股行情怎么样"}]}
@@ -46,6 +47,22 @@ class Converse(unittest.TestCase):
             {"role":"assistant", "content":[{"type":"tool_use","name":tool["name"],"id":"call","input":{}}]},
             {"role":"user", "content":[{"type":"tool_result","tool_use_id":"call","content":"ok"}]}])
         self.assertNotIn("toolChoice", config())
+
+    def test_stock_delegation_and_semantic_followup_scope(self):
+        stock, web = "skill_a_stock_data", "search_web"
+        def request(decision):
+            tools = [{"name": name, "description": name, "input_schema": {"type": "object"}} for name in (stock, web)]
+            tools.append({"name": "delegate_agents", "description": "delegate", "input_schema": {"type": "object",
+                          "properties": {"ids": {"items": {"enum": ["stock-role", "other-role"]}}}}})
+            body = {"max_tokens": 512, "tools": tools, "messages": [{"role": "user", "content": "上一期呢"}]}
+            return bedrock.converse_request(body, "model", stock, lambda *_: decision, ["stock-role"])["toolConfig"]
+        self.assertNotIn("toolChoice", request("OTHER"))
+        self.assertEqual(request("FOLLOWUP")["toolChoice"], {"tool": {"name": stock}})
+        selected = request("STOCK")
+        self.assertEqual(selected["toolChoice"], {"any": {}})
+        self.assertEqual([s["toolSpec"]["name"] for s in selected["tools"]], [stock, "delegate_agents"])
+        schema = selected["tools"][-1]["toolSpec"]["inputSchema"]["json"]["properties"]["ids"]
+        self.assertEqual(schema["items"]["enum"], ["stock-role"])
 
     def test_tool_history_and_interleaved_stream(self):
         msgs=[{"role":"user","content":"search"},{"role":"assistant","content":[

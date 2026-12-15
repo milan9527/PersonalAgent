@@ -24,6 +24,20 @@ async function callExtension(name, args) {
   return JSON.parse(stdout);
 }
 
+async function upstreamStock(fields) {
+  // Only the fixed worker and the named JSON arguments cross the process boundary.
+  const script = join(process.env.PERSONAL_APP_ROOT, 'harness', 'stock_skill.py');
+  try {
+    const {stdout} = await runFile('python', ['-I',script,JSON.stringify(fields)], {
+      timeout:58000, maxBuffer:256000, env:{PATH:process.env.PATH, LANG:'C.UTF-8', OPENBLAS_NUM_THREADS:'1',
+        ...(process.env.IWENCAI_API_KEY ? {IWENCAI_API_KEY:process.env.IWENCAI_API_KEY} : {})}
+    });
+    return JSON.parse(stdout);
+  } catch {
+    return {status:'unavailable',message:'行情接口执行超时或未返回有效结果'};
+  }
+}
+
 const skills = JSON.parse(readFileSync(new URL('./skills/catalog.json', import.meta.url), 'utf8'));
 const awsTools = JSON.parse(readFileSync(new URL('./aws-mcp-tools.json', import.meta.url), 'utf8'));
 
@@ -124,19 +138,38 @@ function configure(ctx, dir, docs, browser) {
         tool(name,skill.description,guideFields,[],readGuide,skill.name);
         continue;
       }
-      const action = {type:'string',enum:['overview','hotspots','quote','kline','guide'],description:'overview 查三大指数；hotspots 查当日强势股题材及最新小时人气榜，可再用 kline 分析榜中个股走势；quote 查快照，guide 读指南。'};
-      tool(name,skill.description,{action,...klineFields,...guideFields},[],async args=>{
-        const {file,heading,offset,symbol,period,count} = args;
-        const operation = args.action || (file || heading || offset !== undefined ? 'guide' : symbol ? 'quote' : 'overview');
+      const action = {type:'string',enum:['catalog','query','overview','hotspots','quote','kline','guide'],
+        description:'所有 A 股取数先用本技能。已知接口用 query；不确定用 catalog 找到接口和签名，再用 query 取数。overview、hotspots、quote、kline 为行情快捷操作。'};
+      const endpoint = textField('上游函数名，如 sina_financial_report、dividend_history、cninfo_announcements、board_fund_flow、cls_telegraph。');
+      const params = {type:'object',additionalProperties:true,description:'按上游函数签名传入命名参数，例如 {"code":"600519","report_type":"llb","num":1}。'};
+      const adapters = profile.skills[skill.name].adapters || {};
+      const granted = (name, registered) => registered || (Object.hasOwn(adapters,name) ?
+        args => callExtension(name,{...adapters[name].defaults,...args}) : null);
+      const stockQuote = granted('a_stock_quote',quote);
+      const stockKline = granted('a_stock_kline',kline);
+      tool(name,skill.description,{action,endpoint,params,...klineFields,...guideFields},[],async args=>{
+        const {file,heading,offset,symbol,period,count,endpoint,params} = args;
+        const operation = args.action || (endpoint ? 'query' : file || heading || offset !== undefined ? 'guide' : symbol ? 'quote' : 'overview');
         if (operation === 'guide') return readGuide({file,heading,offset});
         if (!action.enum.includes(operation)) return {status:'error',message:'未知行情操作'};
         const history = operation === 'kline';
-        // A customized skill may replace all of the upstream headings.
         const customized = Object.hasOwn(profile.skills[skill.name],'content');
         const guideHeading = operation === 'hotspots' ? '3.1 同花顺热点' : history ? '1.2 腾讯 K 线' : '1.1 腾讯财经 API';
-        const guide = await readGuide(customized ? {} : {heading:guideHeading});
-        if (guide.status !== 'ok') return guide;
-        const method = {skill:skill.name,guide:guide.text.slice(0,customized ? 6500 : 850)};
+        const native = operation === 'catalog' || operation === 'query';
+        const method = {skill:skill.name,action:operation};
+        if (customized || !native) {
+          const guide = await readGuide(customized ? {} : {heading:guideHeading});
+          if (guide.status !== 'ok') return guide;
+          method.guide = guide.text.slice(0,customized ? 6500 : 850);
+        }
+        if (native) {
+          if (operation === 'query' && !endpoint) return {...method,status:'error',message:'请指定接口名，可以先用 catalog。'};
+          if (operation === 'query' && ((endpoint === 'tencent_quote' && !stockQuote) || (endpoint === 'tencent_kline' && !stockKline))) {
+            return {...method,status:'disabled',message:'该账号未启用对应的行情工具。'};
+          }
+          const fields = operation === 'catalog' ? {} : {endpoint,params,count,offset};
+          return {...method,...await upstreamStock(fields)};
+        }
         if (operation === 'hotspots') {
           const [themes,popular] = await Promise.all(['themes','popular'].map(kind =>
             callExtension('a_stock_screen',{kind,count:count ?? 10})));
@@ -145,19 +178,21 @@ function configure(ctx, dir, docs, browser) {
           return {...method,action:operation,status:sources.length === 2 ? 'ok' : sources.length ? 'partial' : 'unavailable',
             themes,popular,sources};
         }
-        const lookup = history ? kline : quote;
+        const lookup = history ? stockKline : stockQuote;
         if (!lookup) return {...method,status:'disabled',message:'该账号的'+(history?'a_stock_kline':'a_stock_quote')+'工具未启用。'};
         if (operation === 'overview') {
           const symbols = ['sh000001','sz399001','sz399006'];
           const quotes = await Promise.all(symbols.map(async symbol => ({symbol,...await lookup({symbol})})));
           const available = quotes.filter(q => q.status === 'ok').length;
-          return {...method,status:available === quotes.length ? 'ok' : available ? 'partial' : 'unavailable',quotes};
+          return {...method,status:available === quotes.length ? 'ok' : available ? 'partial' : 'unavailable',quotes,
+            sources:quotes.filter(q=>q.source && q.status === 'ok').map(q=>({url:q.source,title:'腾讯行情 · '+q.symbol}))};
         }
         if (!symbol) return {...method,status:'error',message:'请指定证券代码和交易所。'};
-        const params = {symbol};
-        if (history && period !== undefined) params.period = period;
-        if (history && count !== undefined) params.count = count;
-        return {...method,...await lookup(params)};
+        const lookupParams = {symbol};
+        if (history && period !== undefined) lookupParams.period = period;
+        if (history && count !== undefined) lookupParams.count = count;
+        const data = await lookup(lookupParams);
+        return {...method,...data,sources:data.status === 'ok' && data.source ? [{url:data.source,title:'腾讯行情 · '+data.symbol}] : []};
       },skill.name);
     }
     registerExtension('code_interpreter','在独立的 AgentCore Code Interpreter 会话中执行计算或数据分析代码。使用 print 或 console.log 输出结果。',{

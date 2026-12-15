@@ -22,7 +22,7 @@ CloudFront 通过 OAC 读取私有 S3 中的前端资源。API 请求经 API Gat
 
 - 新建或继续**对话**，查看执行进度。助理自动从对话中提取偏好、事实和情节，用户可以查看、更正或删除这些记忆。
 - 在**项目空间**保存固定指令和参考资料，检索 PDF 和 Office 文档，生成 Word、Excel 和 PowerPoint 文件。
-- 用 AgentCore Web Search 搜索、Browser 阅读网页、Code Interpreter 执行计算，通过 AgentCore Gateway 检索 Bedrock 共享知识库。可按账号安装、编辑或卸载 A 股行情、AWS MCP 等工具与技能。
+- 用 AgentCore Web Search 搜索、Browser 阅读网页、Code Interpreter 执行计算，通过 AgentCore Gateway 检索 Bedrock 共享知识库。可按账号安装、编辑或卸载 A 股行情、AWS MCP 等工具与技能。启用 a-stock-data 后，主助手和获授权的子 Agent 优先调用行情技能，可通过接口目录查询财报、公告、资金流、热点等数据。
 - 安排日程和后台任务，通过每日晨报跟进邮件与目标。支持网易 163、QQ、Hotmail、Outlook 等邮箱，也可通过微信服务号、企业微信或飞书与助理私聊。
 
 在「我的 Agent」写一句话、选择已有文档或上传文档，即可生成子 Agent 的名字和职责。工具、技能和运行时可读文件按需勾选。主助理会按职责自动委派。要点名时，在对话框输入 `@`，按名称筛选并选择当前账号的子 Agent。主助理和子 Agent 在同一 AgentCore Runtime 调用中执行。每个子任务从空白 Harness 会话开始，接收本轮问题和获准的资料。对话中可查看各子任务的进度、答复和来源。
@@ -46,5 +46,7 @@ python deploy/aws.py --region us-east-1 --vpc-id "$VPC_ID" --private-tasks \
   --task-subnets "$SUBNET_A" "$SUBNET_B" --runtime-subnets "$SUBNET_A" "$SUBNET_B" \
   --alb-subnets "$SUBNET_A" "$SUBNET_B"
 ```
+
+行情接口的 Python 依赖由 Runtime 镜像安装。本地运行行情技能或 Harness 测试时，请使用 Python 3.12 并额外执行 `python -m pip install -r harness/stock-requirements.txt`。
 
 上面的命令预览部署目标。核对后在同一条命令末尾加上 `--apply` 即可部署或更新。完成后打开脚本输出的工作区地址，从部署区域的 Secrets Manager 读取初始管理员凭据（默认名称 `personal-dsh/owner`），登录「账号管理」创建用户。
