@@ -25,10 +25,30 @@ HOSTS = {
 }
 
 
-def login_imap(box, provider, address, password):
-    box.login(address, password)
-    if provider in ("163","126","yeah") and b"ID" in box.capabilities:
-        box.xatom("ID", '("name" "Personal Assistant" "version" "1.0")')
+class InboxAccessError(ValueError):
+    """A user-facing failure when connecting to a mailbox."""
+
+
+def open_inbox(box, provider, address, password):
+    try:
+        box.login(address, password)
+    except imaplib.IMAP4.abort:
+        raise
+    except imaplib.IMAP4.error as exc:
+        raise InboxAccessError("邮箱拒绝登录。请检查 IMAP 是否启用，并核对客户端授权码。") from exc
+    netease = provider in ("163", "126", "yeah")
+    if netease and "ID" in box.capabilities:
+        status, _ = box.xatom(
+            "ID", '("name" "PersonalAgent" "version" "1.0" "vendor" "PersonalAgent" '
+                  '"support-url" "https://github.com/milan9527/PersonalAgent")'
+        )
+        if status != "OK":
+            raise InboxAccessError("网易已接受授权码，但未接受客户端标识。")
+    status, data = box.select("INBOX", readonly=True)
+    if status != "OK":
+        if netease and any(b"unsafe login" in line.lower() for line in data if isinstance(line, bytes)):
+            raise InboxAccessError("网易返回 Unsafe Login，已限制本次客户端访问。请登录网易邮箱网页版查看安全提醒，按网易提示完成验证后重试。")
+        raise InboxAccessError("邮箱登录成功，但服务商拒绝打开收件箱。请在邮箱网页版核对 IMAP 访问设置。")
 
 
 def secret_name(actor):
@@ -49,8 +69,7 @@ def connect(actor,provider,address,password):
     known=domains.get(address.rsplit("@",1)[-1].lower())
     if known and known!=provider:raise ValueError("邮箱域名与所选服务商不匹配。")
     with imaplib.IMAP4_SSL(HOSTS[provider][0],ssl_context=ssl.create_default_context(),timeout=12) as box:
-        login_imap(box,provider,address,password)
-        if box.select("INBOX",readonly=True)[0]!="OK":raise ValueError("邮箱未允许读取收件箱。")
+        open_inbox(box,provider,address,password)
     store_secret(actor,{"provider":provider,"address":address,"password":password})
 
 
@@ -70,8 +89,7 @@ def inbox(actor):
         from backend import microsoft
         return microsoft.inbox(actor)
     with imaplib.IMAP4_SSL(HOSTS[acct["provider"]][0],ssl_context=ssl.create_default_context(),timeout=10) as box:
-        login_imap(box,acct["provider"],acct["address"],acct["password"])
-        box.select("INBOX",readonly=True)
+        open_inbox(box,acct["provider"],acct["address"],acct["password"])
         status,data=box.uid("search",None,"ALL")
         if status!="OK":raise RuntimeError("IMAP search failed")
         results=[]

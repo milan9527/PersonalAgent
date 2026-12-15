@@ -261,9 +261,8 @@ class Api(JsonHandler):
                     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",("mail:"+actor,))
                 if op=="connect":
                     try:mail.connect(actor,body["provider"],body["address"],body["password"])
-                    except mail.imaplib.IMAP4.error:return self.send_json(400,{"error":"邮箱拒绝登录。请检查 IMAP 是否启用，并核对客户端授权码。"})
                     except ValueError as exc:return self.send_json(400,{"error":str(exc)})
-                    except (OSError,TimeoutError):return self.send_json(502,{"error":"暂时无法连接邮箱服务商，请稍后重试。"})
+                    except (OSError,mail.imaplib.IMAP4.error):return self.send_json(502,{"error":"邮箱服务商未能完成 IMAP 请求，请稍后重试。"})
                     value={"address":body["address"],"provider":body["provider"]}
                     db.execute("DELETE FROM entries WHERE actor=%s AND kind='mail' AND key='inbox'",(actor,))
                     db.execute("INSERT INTO entries VALUES(%s,'mail','account',%s) ON CONFLICT(actor,kind,key) DO UPDATE SET value=excluded.value",(actor,Jsonb(value)))
@@ -278,7 +277,8 @@ class Api(JsonHandler):
                 elif op=="sync":
                     if not db.execute("SELECT 1 FROM entries WHERE actor=%s AND kind='mail' AND key='account'",(actor,)).fetchone():
                         return self.send_json(409,{"error":"请先在「邮箱与审批」连接你的邮箱。"})
-                    value=mail.inbox(actor)
+                    try:value=mail.inbox(actor)
+                    except mail.InboxAccessError as exc:return self.send_json(400,{"error":str(exc)})
                     db.execute("INSERT INTO entries VALUES(%s,'mail','inbox',%s) ON CONFLICT(actor,kind,key) DO UPDATE SET value=excluded.value",(actor,Jsonb(value)))
                 elif op=="reject":
                     rejected=db.execute("""UPDATE entries SET value=jsonb_set(value,'{status}','"rejected"')
