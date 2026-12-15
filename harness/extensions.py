@@ -4,7 +4,8 @@ import math
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -72,6 +73,61 @@ def number(value):
     if not math.isfinite(value):
         raise ValueError("行情数据缺失")
     return value
+
+
+def stock_screen(kind, count=10):
+    if type(count) is not int or not 1 <= count <= 120:
+        raise ValueError("请选取 1 至 120 条记录")
+    now = datetime.now(timezone(timedelta(hours=8)))
+    if kind == "themes":
+        source = f"https://zx.10jqka.com.cn/event/api/getharden/date/{now.date()}/orderby/date/orderway/desc/charset/GBK/"
+    elif kind == "popular":
+        source = "https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock?stock_type=a&type=hour&list_type=normal"
+    else:
+        raise ValueError("未知的热点数据集")
+    raw = fetch(source)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("gb18030")
+    data = json.loads(text)
+    status = data.get("errocode" if kind == "themes" else "status_code")
+    if str(status) != "0":
+        raise ValueError("同花顺未返回成功的数据响应")
+    result = {"source":source, "retrieved_at":now.isoformat(timespec="seconds")}
+    if kind == "themes":
+        rows = data["data"]
+        result["trade_date"] = data.get("date")
+        result["title"] = "同花顺 · 强势股题材归因"
+    else:
+        rows = data["data"]["stock_list"]
+        result.update(title="同花顺 · A 股小时人气榜", period="hour")
+    if not isinstance(rows, list):
+        raise ValueError("热点数据格式不符")
+    stocks = []
+    tags = Counter()
+    for row in rows:
+        code = str(row.get("code", ""))
+        if not re.fullmatch(r"[0-9]{6}", code) or not row.get("name"):
+            continue
+        stock = {"code":code, "name":row["name"]}
+        if code.startswith(("0","3","6","4","8","92")):
+            exchange = "sh" if code.startswith("6") else "sz" if code.startswith(("0","3")) else "bj"
+            stock["symbol"] = exchange + code
+        if kind == "themes":
+            if not result["trade_date"] or row.get("date") != result["trade_date"] or not row.get("reason"):
+                continue
+            stock["reason"] = row["reason"]
+            tags.update(list(dict.fromkeys(s.strip() for s in row["reason"].split("+") if s.strip())))
+        else:
+            stock.update(rank=int(row["order"]), change_pct=row.get("rise_and_fall"),
+                         rank_change=row.get("hot_rank_chg"), concepts=(row.get("tag") or {}).get("concept_tag") or [])
+        stocks.append(stock)
+    if kind == "popular":
+        stocks.sort(key=lambda item:item["rank"])
+    else:
+        result["theme_counts"] = dict(tags.most_common(count))
+    return {**result, "status":"ok" if stocks else "no_results", "total":len(stocks), "stocks":stocks[:count]}
 
 
 def stock(tool, symbol, period="day", count=10):
@@ -230,6 +286,8 @@ def dispatch(tool, args):
         return aws_mcp(tool, args)
     if tool in ("a_stock_quote", "a_stock_kline"):
         return stock(tool, **args)
+    if tool == "a_stock_screen":
+        return stock_screen(**args)
     return {"read_skill":read_skill, "code_interpreter":interpret, "aws_agentic":aws_agentic}[tool](**args)
 
 

@@ -16,7 +16,7 @@ async function callExtension(name, args) {
   const root = process.env.PERSONAL_APP_ROOT;
   // Reading packaged guides and fetching public quotes need only the standard
   // library. Skip site initialization on cold VMs; the caller traces the tool.
-  const stdlibOnly = ['read_skill','a_stock_quote','a_stock_kline'].includes(name);
+  const stdlibOnly = ['read_skill','a_stock_quote','a_stock_kline','a_stock_screen'].includes(name);
   const entry = stdlibOnly ? ['-I','-S',join(root,'harness','extensions.py')] : ['-m','harness.extensions'];
   const {stdout} = await runFile('python',[...entry,name,JSON.stringify(args)],{
     cwd:root,timeout:65000,maxBuffer:256000
@@ -85,7 +85,7 @@ function configure(ctx, dir, docs, browser) {
   }
   if (profile?.delegates?.length && process.env.PERSONAL_DELEGATE_URL) {
     const ids = profile.delegates.map(agent => agent.id);
-    tool('delegate_agents', '委派给符合本轮需求的子 Agent，可一次选择多个独立执行。返回各自的结果、来源或错误。',
+    tool('delegate_agents', '委派给符合本轮需求的子 Agent，可一次选择多个独立执行。收到答复后使用其已核实的数据和来源，只有仍缺少所需信息时才补查。',
       {ids:{type:'array',items:{type:'string',enum:ids},minItems:1,maxItems:ids.length}}, ['ids'], async ({ids}) => {
         const response = await fetch(process.env.PERSONAL_DELEGATE_URL, {
           method:'POST',headers:{'Content-Type':'application/json',Authorization:process.env.PERSONAL_DELEGATE_TOKEN},
@@ -124,7 +124,7 @@ function configure(ctx, dir, docs, browser) {
         tool(name,skill.description,guideFields,[],readGuide,skill.name);
         continue;
       }
-      const action = {type:'string',enum:['overview','quote','kline','guide'],description:'大盘三大指数、个股报价、历史 K 线或阅读指南'};
+      const action = {type:'string',enum:['overview','hotspots','quote','kline','guide'],description:'overview 查三大指数；hotspots 查当日强势股题材及最新小时人气榜，可再用 kline 分析榜中个股走势；quote 查快照，guide 读指南。'};
       tool(name,skill.description,{action,...klineFields,...guideFields},[],async args=>{
         const {file,heading,offset,symbol,period,count} = args;
         const operation = args.action || (file || heading || offset !== undefined ? 'guide' : symbol ? 'quote' : 'overview');
@@ -133,9 +133,18 @@ function configure(ctx, dir, docs, browser) {
         const history = operation === 'kline';
         // A customized skill may replace all of the upstream headings.
         const customized = Object.hasOwn(profile.skills[skill.name],'content');
-        const guide = await readGuide(customized ? {} : {heading:history ? '1.2 腾讯 K 线' : '1.1 腾讯财经 API'});
+        const guideHeading = operation === 'hotspots' ? '3.1 同花顺热点' : history ? '1.2 腾讯 K 线' : '1.1 腾讯财经 API';
+        const guide = await readGuide(customized ? {} : {heading:guideHeading});
         if (guide.status !== 'ok') return guide;
         const method = {skill:skill.name,guide:guide.text.slice(0,customized ? 6500 : 850)};
+        if (operation === 'hotspots') {
+          const [themes,popular] = await Promise.all(['themes','popular'].map(kind =>
+            callExtension('a_stock_screen',{kind,count:count ?? 10})));
+          const sources = [themes,popular].filter(dataset => dataset.status === 'ok')
+            .map(dataset => ({url:dataset.source,title:dataset.title}));
+          return {...method,action:operation,status:sources.length === 2 ? 'ok' : sources.length ? 'partial' : 'unavailable',
+            themes,popular,sources};
+        }
         const lookup = history ? kline : quote;
         if (!lookup) return {...method,status:'disabled',message:'该账号的'+(history?'a_stock_kline':'a_stock_quote')+'工具未启用。'};
         if (operation === 'overview') {

@@ -7,6 +7,30 @@ from harness import extensions
 
 
 class Extensions(unittest.TestCase):
+    def test_hotspot_sources_keep_trade_dates_separate_from_retrieval_times(self):
+        day = "2026-12-11"
+        row = {"name":"示例甲","code":"600641","reason":"设备+芯片+芯片","date":day}
+        themes = {"errocode":0,"date":day,"data":[row,{**row,"code":"000001","date":"2026-12-10"}]}
+        ranks = {"status_code":0,"data":{"stock_list":[
+            {"code":"002242","name":"示例乙","order":2,"rise_and_fall":-3.1},
+            {"code":"600641","name":"示例甲","order":1,"tag":{"concept_tag":["芯片"]}}]}}
+        responses = [json.dumps(themes,ensure_ascii=False).encode("gb18030"),json.dumps(ranks).encode()]
+        with patch.object(extensions,"fetch",side_effect=responses):
+            strong = extensions.stock_screen("themes",1)
+            popular = extensions.stock_screen("popular",1)
+        self.assertEqual((strong["status"],strong["total"],strong["trade_date"]),("ok",1,day))
+        self.assertEqual(strong["theme_counts"],{"设备":1})
+        self.assertEqual(strong["stocks"][0]["symbol"],"sh600641")
+        self.assertEqual((popular["total"],popular["stocks"][0]["rank"],popular["stocks"][0]["concepts"]),(2,1,["芯片"]))
+        self.assertNotIn("trade_date", popular)
+        self.assertTrue(popular["retrieved_at"].endswith("+08:00"))
+
+    def test_empty_or_failed_hotspot_feeds_provide_no_evidence(self):
+        with patch.object(extensions,"fetch",return_value=b'{"errocode":0,"data":[]}'):
+            self.assertEqual(extensions.stock_screen("themes")["status"],"no_results")
+        with patch.object(extensions,"fetch",return_value=b'{"status_code":1}'), self.assertRaises(ValueError):
+            extensions.stock_screen("popular")
+
     def test_skill_page_and_file_scope(self):
         first = extensions.read_skill("a-stock-data")
         second = extensions.read_skill("a-stock-data", offset=first["next_offset"])
