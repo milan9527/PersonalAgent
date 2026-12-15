@@ -6,9 +6,11 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 
 ## 实现
 
-- **客户端**采用 Vite 和 JavaScript。Android 通过 WebView 打开同一工作区，支持从系统分享菜单发送文字和链接，以及选择和保存文件。
+- **客户端**采用 Vite 和 JavaScript。Android 通过 WebView 打开同一工作区，支持从系统分享菜单发送文字和链接，以及选择和保存文件。[网页代码](frontend/) · [共用模块](shared/)
 - **后端**采用 Python，在 ECS Fargate 上处理登录、任务队列、邮件和消息回调。客户端刷新后可以继续查看任务进度和结果。[后端代码](backend/)
 - **助理**在 AgentCore Runtime 内运行 DeepSeek Harness，由 Harness 恢复会话并调度工具，默认调用 Amazon Bedrock 上的 GPT-6.2 Astra。OpenTelemetry 将模型和工具调用追踪发送到 CloudWatch。[助理代码](harness/)
+
+在仓库根目录运行 `npm ci` 安装前端依赖。`npm run dev` 启动开发服务器，`npm test` 运行前端测试，`npm run build` 生成 `dist/index.html`。
 
 ## 架构
 

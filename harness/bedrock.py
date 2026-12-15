@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 import boto3
 from botocore.config import Config
 from harness import telemetry
-from http_json import JsonHandler
+from shared.http_json import JsonHandler
 
 STOCK_ROUTE = "/a-stock-data"
 

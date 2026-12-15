@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 const runFile = promisify(execFile);
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { conflicts, eventKey, validate } from '../event.js';
+import { conflicts, eventKey, validate } from '../shared/event.js';
 
 export const name = 'personal-calendar';
 export const inject = ['tools'];

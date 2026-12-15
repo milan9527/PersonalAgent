@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "build": "vite build",
+    "dev": "vite frontend --host 127.0.0.1",
+    "build": "vite build frontend",
     "test": "node --test"
   },
   "dependencies": {

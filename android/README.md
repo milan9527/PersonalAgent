@@ -24,7 +24,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
 ```
 
-升级时递增 `app/build.gradle` 中的 versionCode 和 versionName。把签名包作为新版本对象上传到现有 S3 前端桶的 `android/` 路径，设置 MIME 为 `application/vnd.android.package-archive`。更新 vite.config.js 中的 androidApk 并发布前端。首页二维码和下载链接由同一地址生成。线上 APK 签名证书的 SHA-256 为 `f7b3e642f170e2f1cb48e4ba5fb2d89e667263f0e6bfde5a9662045db384c104`。
+升级时递增 `app/build.gradle` 中的 versionCode 和 versionName。把签名包作为新版本对象上传到现有 S3 前端桶的 `android/` 路径，设置 MIME 为 `application/vnd.android.package-archive`。更新 `frontend/vite.config.js` 中的 `androidApk` 并发布前端。首页二维码和下载链接由同一地址生成。线上 APK 签名证书的 SHA-256 为 `f7b3e642f170e2f1cb48e4ba5fb2d89e667263f0e6bfde5a9662045db384c104`。
 
 ## 设备验收
 

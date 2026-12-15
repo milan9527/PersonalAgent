@@ -11,7 +11,7 @@ import boto3
 from botocore.exceptions import ClientError
 from deepseek_harness.errors import HarnessError
 
-from http_json import JsonHandler, runtime_session_id
+from shared.http_json import JsonHandler, runtime_session_id
 from harness import personal, bedrock, documents, telemetry
 from harness.agent import STATE, TURN_LOCK, checked_request, run_turn, TurnTimeout
 

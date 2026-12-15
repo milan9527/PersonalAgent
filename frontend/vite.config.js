@@ -3,7 +3,7 @@ import { defineConfig } from 'vite';
 import { viteSingleFile } from 'vite-plugin-singlefile';
 import qrcode from 'qrcode-generator';
 
-import { capabilityCatalog } from './harness/calendar-tools.mjs';
+import { capabilityCatalog } from '../harness/calendar-tools.mjs';
 
 const androidApk = 'https://agent.zhangwangshu.com/android/personal-assistant-1.0.1.apk';
 const androidQr = qrcode(0, 'M');
@@ -19,6 +19,7 @@ const licenses = [
 ];
 
 export default defineConfig({
+  build: { outDir: '../dist', emptyOutDir: true },
   define: { __CAPABILITIES__: JSON.stringify(capabilityCatalog()) },
   server: { proxy: { '/api': 'http://127.0.0.1:8081' } },
   plugins: [
@@ -35,7 +36,7 @@ export default defineConfig({
       apply: 'build',
       transformIndexHtml() {
         const notices = licenses.map(([name, file, source]) =>
-          name + '\n' + source + '\n' + readFileSync(new URL('./node_modules/' + name + '/' + file, import.meta.url), 'utf8'));
+          name + '\n' + source + '\n' + readFileSync(new URL('../node_modules/' + name + '/' + file, import.meta.url), 'utf8'));
         return [{ tag: 'script', attrs: { type: 'text/plain', id: 'third-party-notices' }, children: notices.join('\n\n') }];
       }
     }

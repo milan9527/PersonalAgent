@@ -7,8 +7,9 @@
 !harness/calendar-tools.mjs
 !harness/runtime.py
 !harness/Dockerfile
-!event.js
-!http_json.py
+!shared/
+!shared/event.js
+!shared/http_json.py
 !package.json
 !requirements.txt
 !harness/personal.py

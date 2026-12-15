@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 
 import boto3
 from botocore.config import Config
-from http_json import JsonHandler, runtime_session_id
+from shared.http_json import JsonHandler, runtime_session_id
 if os.getenv("DB_HOST"):
     from backend import users, briefs, mail, microsoft, goals, channels, conversations
     from psycopg.errors import UniqueViolation

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ICAL from 'ical.js';
-import { conflicts, eventKey, extract, toCalendar, validate } from './calendar.js';
+import { conflicts, eventKey, extract, toCalendar, validate } from '../src/calendar.js';
 
 const sunday = new Date(2026, 11, 13, 10);
 

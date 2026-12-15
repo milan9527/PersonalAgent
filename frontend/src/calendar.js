@@ -1,8 +1,8 @@
 import { zh } from 'chrono-node';
 import ICAL from 'ical.js';
 
-import { boundaries, dayOf, timeOf, plusDays } from './event.js';
-export { conflicts, eventKey, validate } from './event.js';
+import { boundaries, dayOf, timeOf, plusDays } from '../../shared/event.js';
+export { conflicts, eventKey, validate } from '../../shared/event.js';
 
 // Resolve named weeks using a Monday start, including when today is Sunday.
 function normalizeWeeks(text, now) {
