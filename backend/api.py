@@ -361,11 +361,12 @@ class Api(JsonHandler):
                 sid=users.conversation(db,actor,prior)
                 payload={"actor":actor,"prompt":body["prompt"],"timeZone":body.get("timeZone","UTC"),"sessionId":prior,
                          "agenda":users.entries(db,actor,"events")}
+                if body.get("attachmentId"):payload["attachmentId"]=str(uuid.UUID(body["attachmentId"]))
                 project=db.execute("SELECT project_id::text AS id FROM conversations WHERE id=%s AND actor=%s",(sid,actor)).fetchone()
                 if project and project["id"]:payload["projectId"]=project["id"]
             elif path=="/api/personal":
-                if body["action"] not in {"memory.list","memory.save","memory.update","memory.delete","files.list","files.read","files.upload","files.delete","files.begin","files.part","files.finish","files.chunk","files.search","extensions.list","extensions.detail","extensions.change","projects.list","projects.get","projects.source","projects.create","projects.edit","projects.restore"}:raise ValueError()
-                payload={k:body[k] for k in ("action","text","id","title","content","binary","index","size","sha256","op","description","defaults","category","instructions","fileIds","fileId","version","expected") if k in body}
+                if body["action"] not in {"agents.list","agents.save","agents.delete","memory.list","memory.save","memory.update","memory.delete","files.list","files.read","files.upload","files.delete","files.begin","files.part","files.finish","files.chunk","files.search","extensions.list","extensions.detail","extensions.change","projects.list","projects.get","projects.source","projects.create","projects.edit","projects.restore"}:raise ValueError()
+                payload={k:body[k] for k in ("action","definition","text","id","title","content","binary","index","size","sha256","op","description","defaults","category","instructions","fileIds","fileId","version","expected") if k in body}
                 payload["actor"]=actor
                 sid=str(uuid.uuid5(uuid.UUID(actor),"personal-library-v3"))
             else: return self.send_json(404,{})

@@ -4,6 +4,7 @@
 !backend/Dockerfile
 !harness/
 !harness/agent.py
+!harness/subagents.py
 !harness/calendar-tools.mjs
 !harness/runtime.py
 !harness/Dockerfile

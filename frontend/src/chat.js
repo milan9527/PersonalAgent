@@ -4,7 +4,7 @@ import {assistantReply,merchantLinks,uploadDocument,openDocument} from './docume
 
 const $ = selector => document.querySelector(selector);
 const sources = {web:'网页',routine:'后台任务',goal:'目标',wechat:'微信服务号',wecom:'企业微信',feishu:'飞书'};
-const tools = {search_knowledge_base:'AgentCore Knowledge Base',create_office_file:'生成 Office 文件',save_memory:'保存长期记忆',recall_memories:'查找长期记忆',update_memory:'更正长期记忆',forget_memory:'删除长期记忆',search_documents:'搜索文件正文',aws_agentic:'AWS Agentic',create_artifact:'制作作品',suggest_merchant:'核对商户选项',list_agenda:'查看日程',find_free_slots:'查找空档',propose_event:'拟定日程',save_document:'保存文件',read_document:'阅读文件',list_documents:'查找文件',draft_email:'拟定邮件',draft_channel_message:'拟定应用消息',list_inbox:'读取邮件',read_webpage:'AgentCore Browser',search_web:'网页搜索',code_interpreter:'AgentCore Code Interpreter',list_capabilities:'查看工具与技能',read_skill:'阅读技能',skill_a_stock_data:'A 股行情技能 · a-stock-data',a_stock_quote:'查询 A 股行情',a_stock_kline:'查询 K 线'};
+const tools = {delegate_agents:'委派子 Agent',search_knowledge_base:'AgentCore Knowledge Base',create_office_file:'生成 Office 文件',save_memory:'保存长期记忆',recall_memories:'查找长期记忆',update_memory:'更正长期记忆',forget_memory:'删除长期记忆',search_documents:'搜索文件正文',aws_agentic:'AWS Agentic',create_artifact:'制作作品',suggest_merchant:'核对商户选项',list_agenda:'查看日程',find_free_slots:'查找空档',propose_event:'拟定日程',save_document:'保存文件',read_document:'阅读文件',list_documents:'查找文件',draft_email:'拟定邮件',draft_channel_message:'拟定应用消息',list_inbox:'读取邮件',read_webpage:'AgentCore Browser',search_web:'网页搜索',code_interpreter:'AgentCore Code Interpreter',list_capabilities:'查看工具与技能',read_skill:'阅读技能',skill_a_stock_data:'A 股行情技能 · a-stock-data',a_stock_quote:'查询 A 股行情',a_stock_kline:'查询 K 线'};
 function element(tag,text,cls){
   const el=document.createElement(tag);
   el.textContent=text;
@@ -16,8 +16,9 @@ function action(label,fn,cls='link'){
 }
 
 function progressText(state,progress={},created){
-  const stages={starting:'正在启动助理',memory:'正在检索相关记忆',analysis:'正在分析',review:'正在整理工具结果',saving:'正在保存答复'};
+  const stages={delegating:'子 Agent 正在处理',starting:'正在启动助理',memory:'正在检索相关记忆',analysis:'正在分析',review:'正在整理工具结果',saving:'正在保存答复'};
   const parts=[state==='queued'?'等待执行':stages[progress.stage]||'正在执行'];
+  for(const a of progress.agents||[])parts.push(a.name+' · '+({running:'执行中',done:'已完成',failed:'失败'}[a.status]||a.status)+(a.tool?' · '+(tools[a.tool]||a.tool):''));
   if(progress.step)parts.push('第 '+progress.step+' 步');
   if(progress.tool)parts.push((progress.stage==='tool'?'正在调用：':'最近调用：')+(tools[progress.tool]||progress.tool));
   if(progress.calls)parts.push('已调用工具 '+progress.calls+' 次');
@@ -101,8 +102,23 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
         (result.toolIssues?.includes(name)?'（含未完成调用）':''));
       answer.append(element('small','本轮调用：'+labels.join(' · ')));
     }
+    function fileSource(doc) {
+      return action('来源 · '+doc.title,async()=>{
+        try{openDocument(await api('personal',{action:'files.read',id:doc.id}),api);}catch(error){status.textContent=error.message;}
+      },'plain');
+    }
+    for(const child of result.agents||[]){
+      const detail=element('details','','child-result');
+      detail.append(element('summary',child.name+' · '+(child.status==='done'?'已完成':'失败')));
+      if(child.tools?.length)detail.append(element('small',child.tools.map(t=>tools[t]||t).join(' · ')));
+      if(child.status==='done')detail.append(assistantReply({reply:child.reply,sources:child.sources||[]}));
+      else detail.append(element('p',child.error||'执行失败。'));
+      for(const doc of child.documentSources||[])detail.append(fileSource(doc));
+      answer.append(detail);
+    }
     merchantLinks(answer,result.merchants);item.append(answer);
     const actions=element('div','','turn-actions');
+    for(const doc of result.documentSources||[])actions.append(fileSource(doc));
     for(const ref of result.projectSources||[])actions.append(action(ref.label+' · '+ref.title+' · v'+ref.version,async()=>{
       try{await sourcePreview(api,ref);}catch(error){status.textContent=error.message;}
     },'plain'));
@@ -248,6 +264,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     const pending=turn(prompt,{},'queued',flight.created);output.append(pending);output.scrollTop=output.scrollHeight;
     try{
       const args={prompt,sessionId:id,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+      if(attachment)args.attachmentId=attachment.id;
       let result;
       if(user)result=await api('assistant',{...args,requestId:crypto.randomUUID()},job=>{
         if(sid!==id)return;

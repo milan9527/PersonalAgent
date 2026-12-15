@@ -117,6 +117,13 @@ class Runtime(JsonHandler):
         return self.send_json(200, result)
 
     def execute(self, body, action, args, actor, session_id):
+        if action in ("agents.list","agents.save","agents.delete"):
+            from harness import subagents
+            try:
+                result = subagents.manage(STATE / actor, action, body)
+            except ValueError as exc:
+                return self.send_json(200, {"error":str(exc)})
+            return self.send_json(200, result)
         if action.startswith("extensions."):
             from harness import registry
             return self.send_json(200,registry.manage(STATE/actor,action,body))
@@ -167,7 +174,7 @@ class Runtime(JsonHandler):
             from harness import projects
             project_info,refs=projects.context(STATE/actor,body["projectId"])
         self.progress("starting")
-        response = run_turn(*args, api_key=key, session_id=session_id, actor=actor, memories=memories, inbox=body.get("inbox",[]), runtime_id=body.get("runtimeId",""), project_info=project_info, progress=self.progress if self.emit else None)
+        response = run_turn(*args, api_key=key, session_id=session_id, actor=actor, memories=memories, inbox=body.get("inbox",[]), runtime_id=body.get("runtimeId",""), project_info=project_info, attachment_id=body.get("attachmentId"), progress=self.progress if self.emit else None)
         self.progress("saving")
         outcomes=response.pop("memoryToolResults",[])
         if refs:response["projectSources"]=refs

@@ -1,4 +1,5 @@
 import { navigate, resourceViews } from './shell.js';
+import {agentsView} from './agents.js';
 import {projectsView,briefsView} from './workspaces.js';
 import {renderCapabilities} from './capabilities.js';
 import { renderChannels } from './channels.js';
@@ -115,6 +116,7 @@ export function accounts(user,addDrafts) {
     feedback.textContent='正在读取…';
     try {
       if(which==='admin'){feedback.textContent='';return;}
+      if(which==='agents')return await agentsView(panel,feedback,api,button,()=>revision===n,()=>show(which));
       if(which==='projects'||which==='briefs'){
         if(which==='briefs')notifyBrief();
         return await (which==='projects'?projectsView:briefsView)(panel,feedback,api,button,()=>revision===n,()=>show(which));

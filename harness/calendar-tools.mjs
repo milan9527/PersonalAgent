@@ -83,6 +83,18 @@ function configure(ctx, dir, docs, browser) {
     ctx.tools.register(definition);
     return definition.execute;
   }
+  if (profile?.delegates?.length && process.env.PERSONAL_DELEGATE_URL) {
+    const ids = profile.delegates.map(agent => agent.id);
+    tool('delegate_agents', '委派给符合本轮需求的子 Agent，可一次选择多个独立执行。返回各自的结果、来源或错误。',
+      {ids:{type:'array',items:{type:'string',enum:ids},minItems:1,maxItems:ids.length}}, ['ids'], async ({ids}) => {
+        const response = await fetch(process.env.PERSONAL_DELEGATE_URL, {
+          method:'POST',headers:{'Content-Type':'application/json',Authorization:process.env.PERSONAL_DELEGATE_TOKEN},
+          body:JSON.stringify({ids})
+        });
+        if (!response.ok) throw new Error('无法执行所选子 Agent。');
+        return response.json();
+      });
+  }
   if (docs) {
     const registerExtension = (name, description, properties, required) => {
       return tool(name, description, properties, required, args => callExtension(name,args));

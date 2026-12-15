@@ -224,7 +224,7 @@ def dispatch(tool, args):
         if type(offset)!=int or offset<0:raise ValueError("正文位置无效。")
         content=doc.get("content","")
         stop=offset+16000
-        return {"title":doc["title"],"content":content[offset:stop],"next_offset":stop if stop<len(content) else None,
+        return {"id":doc["id"],"title":doc["title"],"content":content[offset:stop],"next_offset":stop if stop<len(content) else None,
                 "note":doc.get("note",""),"status":"ok" if content.strip() else "no_text"}
     if tool in AWS_TOOLS:
         return aws_mcp(tool, args)
