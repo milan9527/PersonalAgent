@@ -40,8 +40,33 @@ def choices(values, allowed, limit):
 def clean_text(data, key, limit, required=True):
     value = data.get(key, "")
     if not isinstance(value, str) or len(value) > limit or required and not value.strip():
-        raise ValueError("请核对名称、职责、调用条件和输出格式的长度。")
+        raise ValueError("请输入有效的文本，最多 %d 字。" % limit)
     return value.strip()
+
+
+def generate(folder, body, compose):
+    key = str(uuid.UUID(body["id"]))
+    items = profiles(folder)
+    if key in items:
+        return {"saved":key}
+    if len(items) >= 32:
+        raise ValueError("每个账号最多保存 32 个子 Agent。")
+    text = clean_text(body, "text", 4000, False)
+    source = {}
+    if body.get("fileId"):
+        doc = documents.read(folder / "documents", str(uuid.UUID(body["fileId"])))
+        if not doc.get("content", "").strip():
+            raise ValueError(doc.get("note") or "文档没有可读取的正文，请选择文字版文档。")
+        source = {"title":doc["title"], "content":doc["content"]}
+    if not text and not source:
+        raise ValueError("请描述子 Agent 的工作，或选择一份文档。")
+    grants = body.get("definition", {})
+    if not isinstance(grants, dict):
+        raise ValueError("工具和技能选项无效。")
+    config = {k:grants[k] for k in ("tools","skills","fileIds","allowAttachment") if k in grants}
+    role = compose(json.dumps({"description":text,"document":source},ensure_ascii=False))
+    config.update(name=clean_text(role,"name",48), instructions=clean_text(role,"instructions",4000), mode="auto")
+    return manage(folder, "agents.generate", {"id":key,"expected":0,"definition":config})
 
 
 def manage(folder, action, body):
@@ -50,27 +75,38 @@ def manage(folder, action, body):
     skills = sorted(enabled["skills"])
     if action == "agents.list":
         return {"items": list(profiles(folder).values()), "tools": tools, "skills": skills,
-                "files": documents.listing(folder / "documents") if "read_document" in tools else []}
+                "files": documents.listing(folder / "documents")}
     folder.mkdir(mode=0o700, exist_ok=True, parents=True)
     with (folder / ".agents.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         items = profiles(folder)
         key = str(uuid.UUID(body["id"]))
         previous = items.get(key)
+        generating = action == "agents.generate"
+        if generating and previous:
+            return {"saved":key}
         if body.get("expected") != (previous["version"] if previous else 0):
             raise ValueError("配置已变更，请刷新后重试。")
         if action == "agents.delete" and previous:
             del items[key]
-        elif action == "agents.save":
+        elif action == "agents.save" or generating:
             config = body.get("definition")
             if not isinstance(config, dict):
                 raise ValueError("子 Agent 配置格式无效。")
             name = clean_text(config, "name", 48)
             if "@" in name or any(c in name for c in "\r\n\t"):
                 raise ValueError("名称不能含 @ 或换行。")
-            if any(item["name"].casefold() == name.casefold() for id_, item in items.items() if id_ != key):
-                raise ValueError("请使用不同的子 Agent 名称。")
-            if config.get("mode") not in ("mention", "auto", "off"):
+            names = {item["name"].casefold() for id_, item in items.items() if id_ != key}
+            base = name
+            suffix = 2
+            while name.casefold() in names:
+                if not generating:
+                    raise ValueError("请使用不同的子 Agent 名称。")
+                ending = f" {suffix}"
+                name = base[:48-len(ending)] + ending
+                suffix += 1
+            mode = config.get("mode", "auto")
+            if mode not in ("mention", "auto", "off"):
                 raise ValueError("请选择调用方式。")
             if not previous and len(items) >= 32:
                 raise ValueError("每个账号最多保存 32 个子 Agent。")
@@ -87,16 +123,18 @@ def manage(folder, action, body):
             )):
                 raise ValueError("请选择阅读文件工具以及当前账号已有的文件。")
             items[key] = {"id": key, "version": (previous["version"] if previous else 0) + 1,
-                          "name": name, "instructions": clean_text(config, "instructions", 4000),
-                          "when": clean_text(config, "when", 480, config["mode"] == "auto"),
-                          "output": clean_text(config, "output", 600, False),
-                          "mode": config["mode"], "tools": selected,
+                          "name": name, "instructions": clean_text(config, "instructions", 4800),
+                          "mode": mode, "tools": selected,
                           "skills": choices(config.get("skills", []), skills, len(skills)),
                           "fileIds": list(dict.fromkeys(ids)), "allowAttachment": attachment}
+            # Older clients can still update their explicitly configured behavior.
+            for field, limit in (("when",480),("output",600)):
+                if config.get(field):
+                    items[key][field] = clean_text(config, field, limit)
         else:
             raise ValueError("子 Agent 不存在。")
         documents.write_json(folder / "agents.json", items)
-    return {"saved": key} if action == "agents.save" else {"deleted": key}
+    return {"deleted": key} if action == "agents.delete" else {"saved": key}
 
 
 def access(profile, enabled):

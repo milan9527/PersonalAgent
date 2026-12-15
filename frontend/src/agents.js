@@ -1,3 +1,5 @@
+import {uploadDocument} from './documents.js';
+
 const node = (tag, text = '') => Object.assign(document.createElement(tag), {textContent:text});
 const modes = {mention:'仅点名时调用',auto:'允许主助理自动调用',off:'已停用'};
 const toolNames = {
@@ -16,77 +18,118 @@ export async function agentsView(panel, feedback, api, button, current, refresh)
 
   function edit(item) {
     panel.replaceChildren();
+    feedback.textContent = '';
     const form = node('form');
     form.className = 'workspace-editor agent-editor';
     form.append(node('h3', item ? '编辑子 Agent' : '创建子 Agent'));
-    function field(title, tag, key, limit, required = false) {
-      const label = node('label', title), input = node(tag);
-      input.name = key;
-      input.maxLength = limit;
-      input.required = required;
-      input.value = item?.[key] || '';
-      label.append(input);
-      form.append(label);
+
+    function labelled(title, input, parent = form) {
+      const label = node('label', title);
+      label.append(input); parent.append(label);
       return input;
     }
-    const name = field('名称', 'input', 'name', 48, true);
-    const role = field('职责与指令', 'textarea', 'instructions', 4000, true);
-    role.placeholder = '例如：核对公告发布日期，引用原文并附来源。';
-    const modeLabel = node('label','调用方式'), mode = node('select');
-    for (const [key, title] of Object.entries(modes)) mode.add(new Option(title, key));
-    mode.value = item?.mode || 'mention';
-    modeLabel.append(mode);
-    form.append(modeLabel);
-    const when = field('何时适合调用', 'input', 'when', 480);
-    mode.onchange = () => { when.required = mode.value === 'auto'; };
-    mode.onchange();
-    const output = field('输出格式', 'input', 'output', 600);
-    output.placeholder = '例如：结论、依据、来源';
 
-    function checks(title, options, selected) {
+    let name, role, mode, description, documentSelect, upload;
+    let fromDocument = false;
+    if (item) {
+      name = labelled('名称', node('input'));
+      name.required = true; name.maxLength = 48; name.value = item.name;
+      role = labelled('职责', node('textarea'));
+      role.required = true; role.maxLength = 4800;
+      role.value = [item.instructions,item.output].filter(Boolean).join('\n');
+    } else {
+      const tabs = node('div'); tabs.className = 'extension-tabs';
+      const textBox = node('div'), docBox = node('div');
+      const textTab = button('一句话生成', () => switchSource(false));
+      const docTab = button('从文档生成', () => switchSource(true));
+      tabs.append(textTab, docTab); form.append(tabs, textBox, docBox);
+      description = labelled('你希望 Agent 做什么？', node('textarea'), textBox);
+      description.maxLength = 4000;
+      description.placeholder = '例如：帮我审阅采购合同，找出付款条件和交付条款中的风险。';
+      documentSelect = labelled('从我的文件选择', node('select'), docBox);
+      documentSelect.add(new Option('选择文档', ''));
+      for (const doc of catalog.files) documentSelect.add(new Option(doc.title, doc.id));
+      upload = node('input'); upload.type = 'file';
+      labelled('或上传文档', upload, docBox);
+      docBox.append(node('small','根据文档正文提炼职责和工作步骤。上传的文档会保存在「我的文件」。'));
+      upload.onchange = () => { if (upload.files.length) documentSelect.value = ''; };
+      documentSelect.onchange = () => { if (documentSelect.value) upload.value = ''; };
+      function switchSource(useDoc) {
+        fromDocument = useDoc;
+        textBox.hidden = useDoc; docBox.hidden = !useDoc; description.required = !useDoc;
+        textTab.setAttribute('aria-pressed', String(!useDoc)); docTab.setAttribute('aria-pressed', String(useDoc));
+      }
+      switchSource(false);
+    }
+
+    const options = node('details'); options.className = 'agent-options';
+    options.append(node('summary', '工具、技能和文件权限（可选）'));
+    form.append(options);
+    function checks(title, entries, selected) {
       const box = node('fieldset'), inputs = [];
       box.append(node('legend',title));
-      if (!options.length) box.append(node('small','暂无可选项'));
-      for (const [value, text] of options) {
+      if (!entries.length) box.append(node('small','暂无可选项'));
+      for (const [value, text] of entries) {
         const label = node('label'), check = node('input');
         check.type = 'checkbox'; check.value = value; check.checked = selected?.includes(value) || false;
         label.append(check, document.createTextNode(text)); box.append(label); inputs.push(check);
       }
-      form.append(box);
+      options.append(box);
       return () => inputs.filter(i => i.checked).map(i => i.value);
     }
-    const tools = checks('允许的工具',catalog.tools.map(t => [t,toolNames[t] || t]),item?.tools);
-    const skills = checks('允许的技能',catalog.skills.map(s => [s,s]),item?.skills);
-    const files = checks('授权参考文件（最多八份）',catalog.files.map(f => [f.id,f.title]),item?.fileIds);
-    const attachLabel=node('label'), attach=node('input');
-    attach.type='checkbox'; attach.checked=Boolean(item?.allowAttachment);
-    attachLabel.append(attach,document.createTextNode('允许阅读用户随本轮对话附加的文件'));
-    form.append(attachLabel);
+    const tools = checks('工具', catalog.tools.map(t => [t,toolNames[t] || t]), item?.tools);
+    const skills = checks('技能', catalog.skills.map(s => [s,s]), item?.skills);
+    let files = () => [], attachment;
+    if (catalog.tools.includes('read_document')) {
+      files = checks('运行时可读的参考文件（最多八份）', catalog.files.map(f => [f.id,f.title]), item?.fileIds);
+      attachment = node('input'); attachment.type = 'checkbox'; attachment.checked = Boolean(item?.allowAttachment);
+      labelled('允许阅读本轮对话的附件', attachment, options);
+    }
+    if (item) {
+      mode = labelled('状态', node('select'));
+      for (const [key, title] of Object.entries(modes)) mode.add(new Option(title, key));
+      mode.value = item.mode;
+    }
+
     const info = node('p'); info.setAttribute('role','status');
-    const save = node('button','保存'), cancel = button('取消',refresh);
-    save.className = 'primary'; cancel.type = 'button';
+    const save = node('button',item ? '保存' : '生成 Agent'), cancel = button('取消',refresh);
+    save.type = 'submit'; save.className = 'primary';
     const actions = node('div'); actions.className = 'extension-actions'; actions.append(save,cancel);
     form.append(info,actions);
     const id = item?.id || crypto.randomUUID();
     form.onsubmit = async event => {
       event.preventDefault();
+      if (save.disabled) return;
       const fileIds = files(), selectedTools = tools();
-      if ((fileIds.length || attach.checked) && !selectedTools.includes('read_document')) {
-        info.textContent = '请同时勾选「阅读授权文件」。'; return;
+      if (fileIds.length > 8) { info.textContent = '最多选择八份运行时参考文件。'; return; }
+      const allowAttachment = Boolean(attachment?.checked);
+      if ((fileIds.length || allowAttachment) && !selectedTools.includes('read_document')) selectedTools.push('read_document');
+      const definition = {tools:selectedTools, skills:skills(), fileIds, allowAttachment};
+      if (!item && fromDocument && !documentSelect.value && !upload.files.length) {
+        info.textContent = '请选择或上传一份文档。'; documentSelect.focus(); return;
       }
-      save.disabled = true;
+      const controls = [...form.elements].filter(el => !el.disabled);
+      controls.forEach(el => { el.disabled = true; }); form.setAttribute('aria-busy','true');
       try {
-        await call('save',{id,expected:item?.version || 0,definition:{name:name.value,instructions:role.value,
-          when:when.value,output:output.value,mode:mode.value,tools:selectedTools,skills:skills(),fileIds,allowAttachment:attach.checked}});
+        if (item) {
+          await call('save',{id,expected:item.version,definition:{...definition,name:name.value,instructions:role.value,mode:mode.value}});
+        } else {
+          if (fromDocument && upload.files.length) {
+            const doc = await uploadDocument(api, upload.files[0], value => { info.textContent = '正在上传文档 ' + value + '%'; });
+            documentSelect.add(new Option(doc.title, doc.id)); documentSelect.value = doc.id; upload.value = '';
+          }
+          info.textContent = fromDocument ? '正在阅读文档并生成 Agent…' : '正在生成 Agent…';
+          await call('generate', {id, definition, ...(fromDocument ? {fileId:documentSelect.value} : {text:description.value.trim()})});
+        }
         if (current()) await refresh();
       } catch (error) { info.textContent = error.message; }
-      finally { save.disabled = false; }
+      finally { controls.forEach(el => { el.disabled = false; }); form.removeAttribute('aria-busy'); }
     };
-    panel.append(form); name.focus();
+    panel.append(form); (item ? name : description).focus();
   }
 
   const create = button('创建子 Agent', () => edit()); create.className = 'primary'; panel.append(create);
-  for (const item of catalog.items) {
+  for (const item of catalog.items.slice().reverse()) {
     const card = node('article'); card.className = 'resource-card';
     card.append(node('strong',item.name),node('small',modes[item.mode]),node('p',item.instructions));
     if (item.mode !== 'off') card.append(button('在对话中使用', () => {

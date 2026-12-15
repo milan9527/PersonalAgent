@@ -6,7 +6,7 @@ import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from harness import agent, documents, subagents
 
@@ -63,6 +63,49 @@ def save(folder, name, mode, file_id=None):
 
 
 class SubagentTest(unittest.TestCase):
+    def test_sentence_generation_and_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            model = Mock(return_value={"name":"采购核查", "instructions":"核对合同中的付款日期。",
+                                       "tools":["search_web"], "mode":"off"})
+            body = {"id":str(uuid.uuid4()), "text":"帮我核对付款日期"}
+            receipt = subagents.generate(folder, body, model)
+            self.assertEqual(subagents.generate(folder, body, model), receipt)
+            self.assertEqual(json.loads(model.call_args.args[0])["description"], body["text"])
+            model.assert_called_once()
+            profile = subagents.profiles(folder)[body["id"]]
+            self.assertEqual((profile["mode"],profile["tools"],profile["skills"]), ("auto",[],[]))
+            self.assertNotIn("when",profile)
+            self.assertNotIn("output",profile)
+            self.assertIn(body["id"],subagents.selected_profiles({body["id"]:profile}, "请核对日期")[1])
+            new_id = str(uuid.uuid4())
+            subagents.generate(folder, {**body,"id":new_id,"definition":{"tools":["search_web"]}}, model)
+            other = subagents.profiles(folder)[new_id]
+            self.assertEqual((other["name"],other["tools"]), ("采购核查 2",["search_web"]))
+
+    def test_definition_from_an_owned_document(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = root / "owner" / "documents"
+            files.mkdir(parents=True)
+            doc = documents.upload(files, {"title":"作业手册.md","content":"每周复核到期的合同。"})
+            model = Mock(return_value={"name":"复核员","instructions":"每周核对合同期限。"})
+            body = {"id":str(uuid.uuid4()),"fileId":doc["id"]}
+            with self.assertRaises(FileNotFoundError):
+                subagents.generate(root/"other",body,model)
+            with self.assertRaises(ValueError):
+                subagents.generate(root/"owner",{"id":body["id"],"text":"  "},model)
+            model.assert_not_called()
+            subagents.generate(root/"owner",body,model)
+            content = json.loads(model.call_args.args[0])["document"]
+            self.assertEqual(content, {"title":"作业手册.md","content":"每周复核到期的合同。"})
+            self.assertEqual(subagents.profiles(root/"owner")[body["id"]]["fileIds"], [])
+            empty = str(uuid.uuid4())
+            documents.write_json(documents.metadata_path(files,empty), {"title":"扫描件.pdf","content":"","note":"需要 OCR"})
+            with self.assertRaisesRegex(ValueError,"OCR"):
+                subagents.generate(root/"owner",{"id":str(uuid.uuid4()),"fileId":empty},model)
+            model.assert_called_once()
+
     def test_roles_and_grants(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

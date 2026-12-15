@@ -25,7 +25,7 @@ CloudFront 通过 OAC 读取私有 S3 中的前端资源。API 请求经 API Gat
 - 用 AgentCore Web Search 搜索、Browser 阅读网页、Code Interpreter 执行计算，通过 AgentCore Gateway 检索 Bedrock 共享知识库。可按账号安装、编辑或卸载 A 股行情、AWS MCP 等工具与技能。
 - 安排日程和后台任务，通过每日晨报跟进邮件与目标。支持网易 163、QQ、Hotmail、Outlook 等邮箱，也可通过微信服务号、企业微信或飞书与助理私聊。
 
-「我的 Agent」支持按账号创建子 Agent，配置职责、输出格式、工具、技能和可读文件。用 `@名称 问题` 点名，或设置自动调用条件。主助理和子 Agent 在同一 AgentCore Runtime 调用中执行。每个子任务从空白 Harness 会话开始，接收本轮问题和获准的资料。对话中可查看各子任务的进度、答复和来源。
+在「我的 Agent」写一句话、选择已有文档或上传文档，即可生成子 Agent 的名字和职责。工具、技能和运行时可读文件按需勾选。主助理会按职责自动委派，也可以用 `@名称 问题` 点名。主助理和子 Agent 在同一 AgentCore Runtime 调用中执行。每个子任务从空白 Harness 会话开始，接收本轮问题和获准的资料。对话中可查看各子任务的进度、答复和来源。
 
 ## 使用
 

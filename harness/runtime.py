@@ -13,7 +13,7 @@ from deepseek_harness.errors import HarnessError
 
 from shared.http_json import JsonHandler, runtime_session_id
 from harness import personal, bedrock, documents, telemetry
-from harness.agent import STATE, TURN_LOCK, checked_request, run_turn, TurnTimeout
+from harness.agent import STATE, TURN_LOCK, checked_request, generate_role, run_turn, TurnTimeout
 
 
 class Runtime(JsonHandler):
@@ -50,6 +50,8 @@ class Runtime(JsonHandler):
                 except HarnessError as exc:
                     telemetry.failed(span,type(exc).__name__)
                     logging.warning("Harness turn failed: %s",type(exc).__name__)
+                    if action == "agents.generate":
+                        return self.send_json(200, {"error":"模型未完成 Agent 生成，请重试。"})
                     return self.finish_chat({"error":str(exc) if isinstance(exc, TurnTimeout) else "本轮分析未完成，可在当前会话继续。"})
                 except (FileNotFoundError, ValueError) as exc:
                     telemetry.failed(span,type(exc).__name__)
@@ -116,11 +118,26 @@ class Runtime(JsonHandler):
             return self.emit("result", result)
         return self.send_json(200, result)
 
+    def model_key(self):
+        if os.getenv("BEDROCK_MODEL"):
+            return "runtime-iam"
+        provider = os.getenv("DEEPSEEK_CREDENTIAL_PROVIDER")
+        if provider:
+            token = self.headers.get("WorkloadAccessToken")
+            if not token:
+                raise ValueError("Missing AgentCore workload identity")
+            return boto3.client("bedrock-agentcore").get_resource_api_key(
+                workloadIdentityToken=token, resourceCredentialProviderName=provider)["apiKey"]
+        return os.environ["DEEPSEEK_API_KEY"]
+
     def execute(self, body, action, args, actor, session_id):
-        if action in ("agents.list","agents.save","agents.delete"):
+        if action in ("agents.list","agents.generate","agents.save","agents.delete"):
             from harness import subagents
             try:
-                result = subagents.manage(STATE / actor, action, body)
+                if action == "agents.generate":
+                    result = subagents.generate(STATE / actor, body, lambda source: generate_role(source, self.model_key()))
+                else:
+                    result = subagents.manage(STATE / actor, action, body)
             except ValueError as exc:
                 return self.send_json(200, {"error":str(exc)})
             return self.send_json(200, result)
@@ -148,17 +165,7 @@ class Runtime(JsonHandler):
             else:raise ValueError("不支持的文件操作。")
             return self.send_json(200,result)
         if action != "chat": raise ValueError("Unknown action")
-        provider = os.getenv("DEEPSEEK_CREDENTIAL_PROVIDER")
-        if os.getenv("BEDROCK_MODEL"):
-            key="runtime-iam"
-        elif provider:
-            token = self.headers.get("WorkloadAccessToken")
-            if not token:
-                raise ValueError("Missing AgentCore workload identity")
-            key = boto3.client("bedrock-agentcore").get_resource_api_key(
-                workloadIdentityToken=token, resourceCredentialProviderName=provider)["apiKey"]
-        else:
-            key = os.environ["DEEPSEEK_API_KEY"]
+        key = self.model_key()
         mid=os.getenv("MEMORY_ID")
         memories=[]
         memory_warning=""

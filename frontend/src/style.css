@@ -244,3 +244,6 @@ body[data-view=chat] #primary-column>*{width:100%}body[data-view=chat]:not(.offl
 .agent-editor fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:6px 12px;min-width:0}
 .agent-editor legend{font-weight:600;padding:0 4px}.agent-editor label{overflow-wrap:anywhere}
 .child-result{border-top:1px solid var(--line);padding:8px 0}.child-result summary{cursor:pointer;font-weight:600}
+.agent-options>summary{cursor:pointer;font-weight:600}
+.agent-options[open]>fieldset,.agent-options[open]>label{margin-top:.6rem}
+.agent-editor>div>label+label{margin-top:.65rem}
