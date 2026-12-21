@@ -38,3 +38,5 @@
 !backend/goals.py
 !harness/stock_skill.py
 !harness/stock-requirements.txt
+
+!backend/routines.py

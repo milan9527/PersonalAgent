@@ -13,6 +13,7 @@ from pathlib import Path
 import boto3
 from botocore.exceptions import ClientError
 from storage import prepare, gateway, stream_gateway
+import timers
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BEDROCK_MODEL = "us.openai.gpt-6.2-sol"
@@ -122,12 +123,14 @@ class Deployment:
         if len({by_id[x]["AvailabilityZone"] for x in self.alb_subnets}) != len(self.alb_subnets) or len(self.alb_subnets) < 2:
             raise ValueError("Select exactly one ALB subnet per AZ in at least two AZs.")
 
-    def role(self, suffix, principal, rules):
+    def role(self, suffix, principal, rules, *, trust_condition=None):
         name = self.name + "-" + suffix
         result = lookup(self.iam.get_role, ["NoSuchEntity"], RoleName=name)
         if not result:
-            trust = {"Effect": "Allow", "Principal": {"Service": principal}, "Action": "sts:AssumeRole",
-                     "Condition": {"StringEquals": {"aws:SourceAccount": self.account}}}
+            trust = {"Effect": "Allow", "Principal": {"Service": principal}, "Action": "sts:AssumeRole"}
+            condition = {"StringEquals": {"aws:SourceAccount": self.account}} if trust_condition is None else trust_condition
+            if condition:
+                trust["Condition"] = condition
             result = self.iam.create_role(RoleName=name, AssumeRolePolicyDocument=policy(trust), Tags=self.tag)
         self.iam.put_role_policy(RoleName=name, PolicyName="application", PolicyDocument=policy(*rules))
         return result["Role"]["Arn"]
@@ -374,19 +377,22 @@ class Deployment:
             statement(["ecr:BatchGetImage", "ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer"], repository),
             statement(["logs:CreateLogStream", "logs:PutLogEvents"], f"arn:aws:logs:{self.region}:{self.account}:log-group:{group}:*"),
             statement(["secretsmanager:GetSecretValue"], [password["ARN"],owner["ARN"],master])])
+        release = self.control.get_agent_runtime_endpoint(agentRuntimeId=runtime.rsplit("/",1)[-1], endpointName="DEFAULT")["liveVersion"]
+        timer_env, timer_policy = timers.provision(self,image,runtime,release,db["Endpoint"]["Address"],password["ARN"],self.args.runtime_subnets,sg)
         task_role = self.role("api", "ecs-tasks.amazonaws.com", [
             statement(["bedrock:ListFoundationModels","bedrock:ListInferenceProfiles"],"*"),
             statement(["xray:PutTraceSegments"],"*"),
             statement(["secretsmanager:GetSecretValue","secretsmanager:PutSecretValue"],channel_secrets),
             statement(["bedrock-agentcore:InvokeAgentRuntime"], [runtime, runtime + "/runtime-endpoint/DEFAULT"]),
-            statement(["secretsmanager:CreateSecret","secretsmanager:PutSecretValue","secretsmanager:GetSecretValue","secretsmanager:DeleteSecret","secretsmanager:RestoreSecret","secretsmanager:DescribeSecret"],f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{self.name}/mail/*")])
-        release = self.control.get_agent_runtime_endpoint(agentRuntimeId=runtime.rsplit("/",1)[-1], endpointName="DEFAULT")["liveVersion"]
+            statement(["secretsmanager:CreateSecret","secretsmanager:PutSecretValue","secretsmanager:GetSecretValue","secretsmanager:DeleteSecret","secretsmanager:RestoreSecret","secretsmanager:DescribeSecret"],f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{self.name}/mail/*"),
+            *timer_policy])
         container = {"name": "api", "image": image, "essential": True, "stopTimeout":120, "portMappings": [{"containerPort": 8081, "protocol": "tcp"}],
                      "secrets": [{"name": "DB_APP_PASSWORD", "valueFrom": password["ARN"]}],
                      "environment": [{"name": "RUNTIME_ARN", "value": runtime}, {"name":"RUNTIME_RELEASE","value":release},
                                      {"name":"CHAT_MODEL_PROVIDER","value":"external" if configured else "bedrock"},
                                      {"name":"BEDROCK_MODEL","value":self.args.bedrock_model},
-                                     {"name":"CHANNEL_SECRET_PREFIX","value":self.name+"/channels"},{"name":"DB_HOST","value":db["Endpoint"]["Address"]},{"name":"MAIL_SECRET_PREFIX","value":self.name+"/mail"}],
+                                     {"name":"CHANNEL_SECRET_PREFIX","value":self.name+"/channels"},{"name":"DB_HOST","value":db["Endpoint"]["Address"]},{"name":"MAIL_SECRET_PREFIX","value":self.name+"/mail"},
+                                     *[{"name":k,"value":v} for k,v in timer_env.items()]],
                      "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": group,
                      "awslogs-region": self.region, "awslogs-stream-prefix": "api"}}}
         spec = dict(family=self.name, cpu="256", memory="512", executionRoleArn=exec_role, taskRoleArn=task_role,
@@ -424,6 +430,7 @@ class Deployment:
                 desiredCount=1, launchType="FARGATE", networkConfiguration=net,
                 loadBalancers=[{"targetGroupArn": tg, "containerName": "api", "containerPort": 8081}])
         self.ecs.get_waiter("services_stable").wait(cluster=self.name, services=[self.name])
+        timers.migrate(self,spec,net)
 
     def website(self, alb):
         s3 = self.client("s3")
@@ -519,7 +526,7 @@ class Deployment:
         rt_image, rt_repo = self.image("runtime", "harness/Dockerfile", [
             "requirements.txt","harness/stock-requirements.txt","harness/stock_skill.py","harness/mcp_connections.py","harness/subagents.py","harness/registry.py","harness/capabilities.json", "harness/extensions.py", "harness/telemetry.py", "harness/aws-mcp-tools.json",
             *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/skill_routing.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/bedrock_models.py", "shared/http_json.py"])
-        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
+        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/routines.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
         runtime = self.runtime(rt_image, rt_repo, provider)
         self.transaction_search()
         self.trace_delivery(runtime, self.name+"-runtime")

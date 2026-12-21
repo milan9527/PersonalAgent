@@ -11,7 +11,6 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 from botocore.exceptions import ClientError
 from http.server import ThreadingHTTPServer
 from urllib.request import Request, urlopen
@@ -20,7 +19,7 @@ import boto3
 from botocore.config import Config
 from shared.http_json import JsonHandler, runtime_session_id
 if os.getenv("DB_HOST"):
-    from backend import users, briefs, mail, microsoft, goals, channels, conversations
+    from backend import users, briefs, mail, microsoft, goals, channels, conversations, routines
     from psycopg.errors import UniqueViolation
     from psycopg.types.json import Jsonb
 
@@ -310,6 +309,7 @@ class Api(JsonHandler):
                 return self.send_json(200,{"value":value})
             if path=="/api/mail":
                 op=body["op"]
+                removed_routines=[]
                 if op=="ms-configure":
                     if not account["admin"]:return self.send_json(403,{"error":"需要管理员账号。"})
                     value=microsoft.configure(db,body["clientId"]);db.commit()
@@ -333,7 +333,7 @@ class Api(JsonHandler):
                     try:sm.delete_secret(SecretId=mail.secret_name(actor),RecoveryWindowInDays=7)
                     except sm.exceptions.ResourceNotFoundException:pass
                     db.execute("DELETE FROM entries WHERE actor=%s AND kind='mail'",(actor,))
-                    db.execute("DELETE FROM routines WHERE actor=%s AND on_mail",(actor,))
+                    removed_routines=db.execute("DELETE FROM routines WHERE actor=%s AND on_mail RETURNING id",(actor,)).fetchall()
                     value={"disconnected":True}
                 elif op=="sync":
                     if not db.execute("SELECT 1 FROM entries WHERE actor=%s AND kind='mail' AND key='account'",(actor,)).fetchone():
@@ -366,6 +366,8 @@ class Api(JsonHandler):
                            "outbox":users.entries(db,actor,"outbox")}
                 else: raise ValueError()
                 db.commit()
+                for row in removed_routines:
+                    routines.discard(row["id"])
                 return self.send_json(200,{"value":value})
             if path=="/api/job":
                 job=db.execute("SELECT status,result,created::text FROM assistant_jobs WHERE id=%s AND actor=%s",(uuid.UUID(body["id"]),actor)).fetchone()
@@ -401,21 +403,8 @@ class Api(JsonHandler):
                 rows=db.execute("SELECT id,created::text,data FROM activity WHERE actor=%s ORDER BY id DESC LIMIT 40",(actor,)).fetchall()
                 return self.send_json(200,{"items":rows})
             if path=="/api/routines":
-                op=body.get("op","list")
-                if op=="add":
-                    zone=str(body["zone"]); ZoneInfo(zone)
-                    due=datetime.fromisoformat(body["due"])
-                    if not due.tzinfo or not 1<=len(body["prompt"].strip())<=2000 or body["days"] not in (0,1,7):raise ValueError()
-                    on_mail=body.get("onMail") is True
-                    if on_mail and not db.execute("SELECT 1 FROM entries WHERE actor=%s AND kind='mail' AND key='account'",(actor,)).fetchone():
-                        return self.send_json(400,{"error":"请先连接要跟踪的邮箱。"})
-                    db.execute("INSERT INTO routines(id,actor,prompt,zone,due,repeat_days,sync_mail,notify_mail,on_mail) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                               (uuid.uuid4(),actor,body["prompt"].strip(),zone,due,body["days"],body.get("syncMail") is True,body.get("notifyMail") is True,on_mail))
-                elif op=="remove": db.execute("DELETE FROM routines WHERE actor=%s AND id=%s",(actor,body["id"]))
-                elif op!="list":raise ValueError()
-                rows=db.execute("SELECT id::text,prompt,due::text,repeat_days,on_mail FROM routines WHERE actor=%s ORDER BY due",(actor,)).fetchall()
-                db.commit()
-                return self.send_json(200,{"items":rows})
+                status,result=routines.manage(db,actor,body)
+                return self.send_json(status,result)
             request_id=None
             if path=="/api/assistant":
                 prior=body.get("sessionId")
@@ -555,68 +544,11 @@ def personal_turn(body,sid,account):
     return result
 
 
-def schedules():
-    while not stopping.is_set():
-        try:
-            with users.connect() as db:
-                job=db.execute("SELECT * FROM routines WHERE due<=now() AND (lease_until IS NULL OR lease_until<now()) ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED").fetchone()
-                if job:
-                    lease=uuid.uuid4()
-                    db.execute("UPDATE routines SET lease=%s,lease_until=now()+interval '5 minutes' WHERE id=%s",(lease,job["id"]))
-                    actor=str(job["actor"])
-                    sid=users.conversation(db,actor,None)
-                    payload={"prompt":job["prompt"],"background":True,"actor":actor,"timeZone":job["zone"],"agenda":users.entries(db,actor,"events")}
-            if job:
-                mark=job["mail_marker"]
-                try:
-                    if job["on_mail"]:
-                        messages=mail.inbox(actor)
-                        current=messages[0]["marker"] if messages else ""
-                        if mark is None or current==mark or not messages:
-                            with users.connect() as db:
-                                db.execute("""UPDATE routines SET due=now()+interval '5 minutes',mail_marker=%s,lease=NULL,lease_until=NULL
-                                              WHERE id=%s AND lease=%s""",(current,job["id"],lease))
-                            continue
-                        fresh=[]
-                        for message in messages:
-                            if message["marker"]==mark:break
-                            fresh.append(message)
-                        payload["inbox"]=fresh
-                        mark=current
-                    elif job["sync_mail"]: payload["inbox"]=mail.inbox(actor)
-                    result=invoke(payload,sid)
-                except Exception: result={"error":"定时任务调用失败。请检查邮箱连接或稍后重试。"}
-                with users.connect() as db:
-                    owned=db.execute("SELECT id FROM routines WHERE id=%s AND lease=%s FOR UPDATE",(job["id"],lease)).fetchone()
-                    if owned:
-                        channels.save_drafts(db,actor,result)
-                        for draft in result.get("emails",[]):
-                            db.execute("INSERT INTO entries VALUES(%s,'outbox',%s,%s) ON CONFLICT DO NOTHING",
-                                       (actor,draft["id"],Jsonb({**draft,"status":"draft"})))
-                        users.audit(db,actor,{"routine":job["prompt"],"sessionId":sid,**result})
-                        if job["on_mail"]:
-                            db.execute("""UPDATE routines SET due=now()+interval '5 minutes',mail_marker=%s,lease=NULL,lease_until=NULL WHERE id=%s""",
-                                       (mark,job["id"]))
-                        elif job["repeat_days"]:
-                            db.execute("UPDATE routines SET due=((due AT TIME ZONE zone)+((greatest(0,(now() AT TIME ZONE zone)::date-(due AT TIME ZONE zone)::date)/repeat_days+1)*repeat_days)*interval '1 day') AT TIME ZONE zone, lease=NULL,lease_until=NULL WHERE id=%s",(job["id"],))
-                        else: db.execute("DELETE FROM routines WHERE id=%s",(job["id"],))
-                if owned and job["notify_mail"]:
-                    try:
-                        address=mail.get(actor)["address"]
-                        mail.send(actor,{"to":address,"id":sid,"subject":"个人助理 · 后台任务结果",
-                                         "body":job["prompt"]+"\n\n"+(result.get("reply") or result.get("error",""))})
-                    except Exception:
-                        with users.connect() as db:users.audit(db,actor,{"routine":job["prompt"],"error":"邮件通知投递未确认，可在活动记录中查看任务结果。"})
-
-        except Exception as exc: logging.warning("Routine worker: %s",type(exc).__name__)
-        stopping.wait(10)
-
-
 if __name__ == "__main__":
     server=ThreadingHTTPServer((os.getenv("BIND_ADDRESS","127.0.0.1"),int(os.getenv("PORT","8081"))),Api)
     workers=[]
     if os.getenv("DB_HOST"):
-        workers=[threading.Thread(target=target,daemon=True) for target in (schedules,jobs,jobs,channel_replies)]
+        workers=[threading.Thread(target=target,daemon=True) for target in (jobs,jobs,channel_replies)]
         workers.append(threading.Thread(target=briefs.deliver_scheduled,args=(stopping,),daemon=True))
         for worker in workers:worker.start()
     elif not os.environ.get("APP_ACCESS_TOKEN"):

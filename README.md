@@ -16,7 +16,7 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 
 [![PersonalAgent 的 AWS 架构。CloudFront 分发前端，ECS 调用 AgentCore Runtime，RDS、EFS 和 AgentCore Memory 分别保存业务数据、文件和长期记忆。](docs/architecture/personal-agent.png)](docs/architecture/personal-agent.svg)
 
-CloudFront 通过 OAC 读取私有 S3 中的前端资源。普通 API 请求经 API Gateway HTTP API 到达 ECS，实时对话通过启用响应流式传输的 REST API。两条路径共用 VPC Link 和内网 ALB。RDS for PostgreSQL 保存账号、会话索引和任务状态。Runtime 将 EFS 挂载到 `/mnt/personal`，保存个人文件及 Harness 会话历史。AgentCore Memory 按账号提取和检索长期记忆。部署脚本创建使用 PUBLIC 网络的 AgentCore Code Interpreter，Runtime 通过 `CODE_INTERPRETER_ID` 选择它来读取公开数据并运行代码。
+CloudFront 通过 OAC 读取私有 S3 中的前端资源。普通 API 请求经 API Gateway HTTP API 到达 ECS，实时对话通过启用响应流式传输的 REST API。两条路径共用 VPC Link 和内网 ALB。后台任务由 EventBridge Scheduler 调用 VPC 内的 Lambda，Lambda 通过 RDS 领取任务并调用 AgentCore Runtime。RDS for PostgreSQL 保存账号、会话索引和任务状态。Runtime 将 EFS 挂载到 `/mnt/personal`，保存个人文件及 Harness 会话历史。AgentCore Memory 按账号提取和检索长期记忆。部署脚本创建使用 PUBLIC 网络的 AgentCore Code Interpreter，Runtime 通过 `CODE_INTERPRETER_ID` 选择它来读取公开数据并运行代码。
 
 ## 功能
 
@@ -25,7 +25,7 @@ CloudFront 通过 OAC 读取私有 S3 中的前端资源。普通 API 请求经 
 - 在「工具与技能 → 内置工具」逐项启用或停用主 Agent 的五个内置工具。默认全部开启，修改从下一轮对话生效。子 Agent 的工具在「我的 Agent」中单独授权。
 - 主助理和子 Agent 可直接解释稳定概念，资料足够时即可回答。优先用匹配的技能与 API，需要发现来源时用 Web Search。中文查询可同时补搜正式名称或别名，并可限定官网域名。有网址时用 Web Fetch 读正文。需要程序化提取、批量处理或计算时，助理编写 Python 并在 AgentCore Code Interpreter 中运行，根据输出作答。需要渲染网页或用户指定浏览器时才使用 Browser。
 - 通过 AgentCore Gateway 检索 Bedrock 共享知识库。按账号管理 A 股行情、AWS MCP 等工具与技能。例如，A 股财报走 a-stock-data 的数据接口，AWS Context 用法先查已启用的 aws-context 技能指南。
-- 安排日程和后台任务，通过每日晨报跟进邮件与目标。支持网易 163、QQ、Hotmail、Outlook 等邮箱，也可通过微信服务号、企业微信或飞书与助理私聊。
+- 安排日程和后台任务。单次、每天、每周和新邮件检查由 EventBridge Scheduler 触发，结果保存在活动记录。通过每日晨报跟进邮件与目标。支持网易 163、QQ、Hotmail、Outlook 等邮箱，也可通过微信服务号、企业微信或飞书与助理私聊。
 - 在「应用连接」添加账号专属的 HTTPS Streamable HTTP MCP 服务，可逐个填写或粘贴 `mcpServers` / `servers` JSON 批量导入，支持可选的 Bearer Token。连接后逐项授权工具，也可刷新工具、暂停或移除连接。选用这些工具的子 Agent 仍需单独授权。
 
 在「我的 Agent」写一句话、选择已有文档或上传文档，即可生成子 Agent 的名字和职责。工具、技能和运行时可读文件按需勾选。主助理会按职责自动委派。要点名时，在对话框输入 `@`，按名称筛选并选择当前账号的子 Agent。主助理和子 Agent 在同一 AgentCore Runtime 调用中执行。每个子任务从空白 Harness 会话开始，接收本轮问题和获准的资料。对话中可查看各子任务的进度、答复和来源。
