@@ -438,11 +438,14 @@ class Deployment:
         api_domain, link_id = gateway(self, alb)
         stream_domain = stream_gateway(self, alb, link_id)
         origin_config = {"HTTPPort":80,"HTTPSPort":443,"OriginProtocolPolicy":"https-only",
-                         "OriginSslProtocols":{"Quantity":1,"Items":["TLSv1.2"]},"OriginReadTimeout":60}
+                         "OriginSslProtocols":{"Quantity":1,"Items":["TLSv1.2"]},"OriginReadTimeout":60,
+                         "OriginKeepaliveTimeout":5}
         origins = [{"Id": "site", "DomainName": f"{self.bucket}.s3.{self.region}.amazonaws.com",
                     "OriginAccessControlId": oac["Id"], "S3OriginConfig": {"OriginAccessIdentity": ""}},
                    {"Id": "api", "DomainName": api_domain, "CustomOriginConfig": origin_config},
-                   {"Id":"stream","DomainName":stream_domain,"OriginPath":"/live","CustomOriginConfig":origin_config}]
+                   {"Id":"stream","DomainName":stream_domain,"OriginPath":"/live","CustomHeaders":{"Quantity":0},
+                    "CustomOriginConfig":origin_config,"ConnectionAttempts":3,"ConnectionTimeout":10,
+                    "OriginShield":{"Enabled":False}}]
         read = {"Quantity": 2, "Items": ["GET", "HEAD"]}
         common = {"ViewerProtocolPolicy": "redirect-to-https", "TrustedSigners": {"Enabled": False, "Quantity": 0},
                   "Compress": True}
@@ -451,13 +454,16 @@ class Deployment:
                                   "CachedMethods": read},
                "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
                "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac"}
+        stream = {**api,"PathPattern":"/api/job-stream","TargetOriginId":"stream","Compress":False,
+                  "SmoothStreaming":False,"TrustedKeyGroups":{"Enabled":False,"Quantity":0},
+                  "LambdaFunctionAssociations":{"Quantity":0},"FunctionAssociations":{"Quantity":0},
+                  "FieldLevelEncryptionId":""}
         # AllViewerExceptHostHeader forwards the app token and JSON content type.
         spec = {"CallerReference": self.bucket, "DefaultRootObject": "index.html", "Enabled": True,
                 "Origins": {"Quantity": len(origins), "Items": origins}, "ViewerCertificate": {"CloudFrontDefaultCertificate": True},
                 "DefaultCacheBehavior": {**common, "TargetOriginId": "site", "AllowedMethods": {**read, "CachedMethods": read},
                 "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"},
-                "CacheBehaviors": {"Quantity": 2, "Items": [
-                    {**api,"PathPattern":"/api/job-stream","TargetOriginId":"stream","Compress":False},api]}, "PriceClass": "PriceClass_100"}
+                "CacheBehaviors": {"Quantity": 2, "Items": [stream,api]}, "PriceClass": "PriceClass_100"}
         label = self.bucket + " "
         dist = next((d for d in cf_items("list_distributions", "DistributionList") if d["Comment"].startswith(label)), None)
         aliases = dist.get("Aliases", {}).get("Items", []) if dist else []
