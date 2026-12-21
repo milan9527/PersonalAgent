@@ -207,7 +207,7 @@ function configure(ctx, dir, docs, browser) {
       },skill.name);
     }
     const visited = new Set();
-    const attemptedPages = new Set();
+    const attemptedPages = [];
     const mode = browserMode(profile?.webRequest || '');
     const online = !dir || Boolean(process.env.CODE_INTERPRETER_ID);
     const codeFirst = profile && online && Object.hasOwn(profile.tools,'code_interpreter') && mode === 'static';
@@ -219,8 +219,9 @@ function configure(ctx, dir, docs, browser) {
         if (Object.hasOwn(args,'code')) throw new Error('请分别调用网页读取和程序执行。');
         const page = await callExtension('code_interpreter',args);
         if (page.status !== 'invalid' && page.status !== 'restricted') {
-          attemptedPages.add(args.url);
-          if (page.url) attemptedPages.add(page.url);
+          for (const address of [args.url,page.url]) {
+            if (address && !attemptedPages.includes(address)) attemptedPages.push(address);
+          }
         }
         if (page.status === 'ok') visited.add(page.url);
         return page;
@@ -234,13 +235,12 @@ function configure(ctx, dir, docs, browser) {
         if(page.status==='ok' && page.url?.startsWith('https://'))visited.add(page.url);
         return page;
       };
-      function afterStaticRead(definition) {
-        if (!attemptedPages.size) return undefined;
-        const url = {type:'string',enum:[...attemptedPages]};
-        return {...definition, parameters:{...definition.parameters,properties:{url}}};
-      }
-      if (mode !== 'off') tool('read_webpage','使用 AgentCore Browser 渲染公开网页，适用于指定浏览器或静态正文不足的页面。',{url:textField('HTTPS 地址')},['url'],({url})=>{
-        if (codeFirst && !attemptedPages.has(url)) throw new Error('请先用 code_interpreter 的 url 参数读取该网址。');
+      const address = textField('HTTPS 地址');
+      if (codeFirst) address.enum = attemptedPages;
+      // Harness dispatch accepts only the exact definition offered to this model step.
+      const afterStaticRead = definition => attemptedPages.length ? definition : undefined;
+      if (mode !== 'off') tool('read_webpage','使用 AgentCore Browser 渲染公开网页，适用于指定浏览器或静态正文不足的页面。',{url:address},['url'],({url})=>{
+        if (codeFirst && !attemptedPages.includes(url)) throw new Error('请先用 code_interpreter 的 url 参数读取该网址。');
         return readPage(url);
       }, undefined, codeFirst ? afterStaticRead : undefined);
       tool('suggest_merchant','整理购物或预订选项，在网页中交给用户前往商户办理。需先打开并核对商户页面。',

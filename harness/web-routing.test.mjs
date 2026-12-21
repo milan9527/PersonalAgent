@@ -36,6 +36,7 @@ test('public interpreter gates Browser per URL, turn and role', async t => {
   assert.equal(turn('read_webpage'),undefined);
   await turn('code_interpreter').execute({url:urls[0]});
   assert.deepEqual(turn('read_webpage').parameters.properties.url.enum,[urls[0]]);
+  assert.equal(turn('read_webpage'),turn('read_webpage'));
   await assert.rejects(turn('read_webpage').execute({url:urls[1]}),/请先/);
   assert.equal(registry('继续查资料',both)('read_webpage'),undefined);
   assert.ok(registry('请用浏览器打开网页',both)('read_webpage'));
