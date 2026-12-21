@@ -19,7 +19,7 @@ import boto3
 from botocore.config import Config
 from shared.http_json import JsonHandler, runtime_session_id
 if os.getenv("DB_HOST"):
-    from backend import users, briefs, mail, microsoft, goals, channels, conversations, routines
+    from backend import users, briefs, mail, microsoft, goals, channels, conversations, routines, notifications
     from psycopg.errors import UniqueViolation
     from psycopg.types.json import Jsonb
 
@@ -144,7 +144,7 @@ class Api(JsonHandler):
                 if self.path=="/live/api/job-stream":
                     self.path="/api/job-stream"
                 if self.channel_callback():return
-                if self.path not in ("/api/login","/api/logout","/api/users","/api/store","/api/calendar","/api/mail","/api/job","/api/job-stream","/api/channel-drafts","/api/conversations","/api/channels","/api/mcp","/api/briefs","/api/goals","/api/activity","/api/routines","/api/assistant","/api/personal"):
+                if self.path not in ("/api/login","/api/logout","/api/users","/api/store","/api/calendar","/api/mail","/api/job","/api/job-stream","/api/channel-drafts","/api/conversations","/api/channels","/api/mcp","/api/briefs","/api/goals","/api/activity","/api/routines","/api/notifications","/api/assistant","/api/personal"):
                     return self.send_json(404,{})
                 return self.account_request()
             except UniqueViolation: return self.send_json(409,{"error":"该记录已存在。"})
@@ -192,7 +192,7 @@ class Api(JsonHandler):
             self.wfile.write(json.dumps(result, ensure_ascii=False).encode())
 
 
-    def stream_job(self, job_id):
+    def stream_updates(self, job_id=None):
         with users.connect() as db:
             db.autocommit = True
             account = users.actor(db,self.headers)
@@ -200,6 +200,8 @@ class Api(JsonHandler):
                 return self.send_json(401, {"error":"请先登录。"})
 
             def snapshot():
+                if job_id is None:
+                    return notifications.status(db,account["id"])
                 return db.execute("""SELECT status,result,created::text FROM assistant_jobs
                                      WHERE id=%s AND actor=%s""",(job_id,account["id"])).fetchone()
 
@@ -225,15 +227,15 @@ class Api(JsonHandler):
                         self.wfile.write(b": heartbeat\n\n")
                         self.wfile.flush()
                         heartbeat = now + 10
-                    if last["status"] in ("done","failed") or now >= deadline:
+                    if last.get("status") in ("done","failed") or now >= deadline:
                         return
-                    time.sleep(0.25)
+                    time.sleep(0.25 if job_id else 2)
                     last = snapshot()
             except OSError:
                 # A disconnected viewer can resume the same job using its ID.
                 pass
             except Exception as exc:
-                logging.warning("Job stream interrupted: %s", type(exc).__name__)
+                logging.warning("Update stream interrupted: %s", type(exc).__name__)
 
     def account_request(self):
         if self.headers.get("X-Personal-Request") != "1":
@@ -245,7 +247,7 @@ class Api(JsonHandler):
             if not token: return self.send_json(401,{"error":"账号或密码无效，或尝试次数过多。"})
             return self.send_json(200,{"ok":True},{"Set-Cookie":f"{users.COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800"})
         if path=="/api/job-stream":
-            return self.stream_job(uuid.UUID(body["id"]))
+            return self.stream_updates(None if body.get("notifications") is True else uuid.UUID(body["id"]))
         if path=="/api/mcp":
             with users.connect() as db:
                 account=users.actor(db,self.headers)
@@ -402,6 +404,10 @@ class Api(JsonHandler):
             if path=="/api/activity":
                 rows=db.execute("SELECT id,created::text,data FROM activity WHERE actor=%s ORDER BY id DESC LIMIT 40",(actor,)).fetchall()
                 return self.send_json(200,{"items":rows})
+            if path=="/api/notifications":
+                result=notifications.handle(db,actor,body)
+                db.commit()
+                return self.send_json(200,result)
             if path=="/api/routines":
                 status,result=routines.manage(db,actor,body)
                 return self.send_json(status,result)
@@ -469,9 +475,10 @@ def jobs():
                                   AND payload->>'action'='conversation.purge' AND started<now()-interval '1 minute'""")
                     next_cleanup=time.monotonic()+60
                 db.execute("""UPDATE assistant_jobs SET status='failed',result='{"error":"任务中断，请重试。"}'::jsonb
-                              WHERE status='running' AND coalesce(to_timestamp((result->'progress'->>'updated')::double precision),started)
+                              WHERE status='running' AND NOT (payload ? 'routineRun')
+                                    AND coalesce(to_timestamp((result->'progress'->>'updated')::double precision),started)
                                     <now()-interval '6 minutes'""")
-                row=db.execute("""SELECT * FROM assistant_jobs j WHERE status='queued' AND NOT EXISTS (
+                row=db.execute("""SELECT * FROM assistant_jobs j WHERE status='queued' AND NOT (payload ? 'routineRun') AND NOT EXISTS (
                                  SELECT 1 FROM assistant_jobs earlier WHERE earlier.sid=j.sid AND earlier.status IN ('queued','running')
                                  AND (earlier.created,earlier.id)<(j.created,j.id)) ORDER BY created,id
                                 LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()

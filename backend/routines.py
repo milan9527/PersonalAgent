@@ -11,7 +11,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from psycopg.types.json import Jsonb
 
-from backend import channels, mail, users
+from backend import channels, mail, notifications, users
 
 
 def scheduler():
@@ -80,6 +80,8 @@ def discard(key):
 
 def manage(db, actor, body):
     op=body.get("op","list")
+    if op in ("run","retry"):
+        return enqueue(db,actor,body)
     if op=="add":
         try:
             zone=str(body["zone"])
@@ -108,7 +110,68 @@ def manage(db, actor, body):
         raise ValueError("未知任务操作。")
     rows=db.execute("SELECT id::text,prompt,due::text,repeat_days,on_mail FROM routines WHERE actor=%s ORDER BY due",(actor,)).fetchall()
     db.commit()
-    return 200,{"items":rows}
+    return 200,{"items":rows,"runs":recent(db,actor)}
+
+
+def recent(db, actor):
+    return db.execute("""SELECT id::text,sid::text,status,created::text,started::text,
+                        payload->>'prompt' AS prompt,result->'progress' AS progress
+                        FROM assistant_jobs WHERE actor=%s AND payload ? 'routineRun'
+                        ORDER BY (status IN ('queued','running')) DESC,created DESC LIMIT 20""",(actor,)).fetchall()
+
+
+def create_run(db, key, actor, prompt, zone, sync_mail, notify_mail, routine):
+    row=db.execute("SELECT * FROM assistant_jobs WHERE id=%s AND actor=%s",(key,actor)).fetchone()
+    if row:
+        if "routineRun" not in row["payload"] or row["payload"]["prompt"]!=prompt:
+            raise ValueError("提交编号已被使用。")
+        return row
+    sid=users.conversation(db,actor,None)
+    data={"routineRun":str(routine) if routine is not None else "", "actor":str(actor),
+          "prompt":prompt,"timeZone":zone,"background":True,"syncMail":sync_mail,"notifyMail":notify_mail}
+    return db.execute("""INSERT INTO assistant_jobs(id,actor,sid,payload) VALUES(%s,%s,%s,%s) RETURNING *""",
+                      (key,actor,sid,Jsonb(data))).fetchone()
+
+
+def enqueue(db, actor, body):
+    key=uuid.UUID(body["requestId"])
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",("routine-run:"+str(key),))
+    if body["op"]=="run":
+        row=db.execute("SELECT * FROM routines WHERE id=%s AND actor=%s",(uuid.UUID(body["id"]),actor)).fetchone()
+        if not row:
+            return 404,{"error":"后台任务不存在。"}
+        settings=(row["prompt"],row["zone"],row["sync_mail"] or row["on_mail"],row["notify_mail"],row["id"])
+    elif body.get("activityId"):
+        row=db.execute("""SELECT data->>'routine' AS prompt FROM activity
+                          WHERE id=%s AND actor=%s AND data ? 'routine' AND data ? 'error'""",
+                       (int(body["activityId"]),actor)).fetchone()
+        if not row:
+            return 404,{"error":"这条失败的后台任务记录已不存在。"}
+        zone=body.get("zone","UTC")
+        ZoneInfo(zone)
+        settings=(row["prompt"],zone,False,False,None)
+    else:
+        row=db.execute("""SELECT payload FROM assistant_jobs
+                          WHERE id=%s AND actor=%s AND status='failed' AND payload ? 'routineRun'""",
+                       (uuid.UUID(body["id"]),actor)).fetchone()
+        if not row:
+            return 404,{"error":"这条失败的后台任务记录已不存在。"}
+        data=row["payload"]
+        settings=(data["prompt"],data["timeZone"],data["syncMail"],data["notifyMail"],data["routineRun"])
+    job=create_run(db,key,actor,*settings)
+    db.commit()
+    if job["status"]=="queued":
+        try:
+            boto3.client("lambda",config=Config(connect_timeout=3,read_timeout=5,
+                         retries={"total_max_attempts":2})).invoke(FunctionName=os.environ["ROUTINE_FUNCTION_ARN"],
+                InvocationType="Event",Payload=json.dumps({"runId":str(key)}).encode())
+        except (BotoCoreError,ClientError) as exc:
+            logging.warning("Routine submission: %s",type(exc).__name__)
+            with db.transaction():
+                pending=db.execute("SELECT * FROM assistant_jobs WHERE id=%s AND status='queued' FOR UPDATE",(key,)).fetchone()
+                if pending:
+                    finish_run(db,pending,{"error":"暂时无法启动后台任务，请重试。"})
+    return 202,{"runId":str(key)}
 
 
 def next_due(row, started, now):
@@ -129,81 +192,163 @@ def next_due(row, started, now):
     return None
 
 
-def run(db, key, scheduled_at, invoke, *, now=None):
-    # This session lock is released by PostgreSQL if the Lambda process exits.
-    lock=db.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0)) AS acquired",("routine:"+str(key),)).fetchone()
-    if not lock["acquired"]:
+def lock(db, namespace, key):
+    return db.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0)) AS acquired",
+                      (namespace+str(key),)).fetchone()["acquired"]
+
+
+def unlock(db, namespace, key):
+    db.execute("SELECT pg_advisory_unlock(hashtextextended(%s,0))",(namespace+str(key),))
+
+
+def record_progress(db, key):
+    state={"stage":"starting","calls":0}
+    def update(event):
+        stage=event.get("stage")
+        if not stage or stage=="answering" and state.get("stage")=="answering":
+            return
+        if stage=="tool":
+            state.pop("toolLabel",None)
+            state["calls"]+=1
+        state.update({k:v for k,v in event.items() if k!="preview"})
+        db.execute("UPDATE assistant_jobs SET result=%s WHERE id=%s AND status='running'",(Jsonb({"progress":state}),key))
+    return update
+
+
+def start_run(db, key):
+    db.execute("""UPDATE assistant_jobs SET status='running',started=now(),result='{"progress":{"stage":"starting"}}'::jsonb
+                  WHERE id=%s""",(key,))
+
+
+def execute(db, job, invoke, *, inbox=None, initial_error=None):
+    actor=str(job["actor"])
+    data=job["payload"]
+    if initial_error:
+        return {"error":initial_error}
+    if inbox is None:
+        try:
+            inbox=mail.inbox(actor) if data["syncMail"] else []
+        except Exception:
+            return {"error":"后台任务无法获取邮箱，请检查邮箱连接。"}
+    agenda=users.entries(db,actor,"events")
+    call={"prompt":data["prompt"],"background":True,"actor":actor,"timeZone":data["timeZone"],
+          "agenda":agenda,"inbox":inbox}
+    try:
+        return invoke(call,str(job["sid"]),record_progress(db,job["id"]))
+    except Exception as exc:
+        logging.warning("Routine model invocation: %s",type(exc).__name__)
+        return {"error":"后台任务未能完成，请从执行记录重试。"}
+
+
+def finish_run(db, job, result):
+    key,actor,sid=job["id"],str(job["actor"]),str(job["sid"])
+    prompt=job["payload"]["prompt"]
+    result={**result,"sessionId":sid}
+    db.execute("UPDATE assistant_jobs SET status=%s,result=%s WHERE id=%s",
+               ("failed" if result.get("error") else "done",Jsonb(result),key))
+    channels.save_drafts(db,actor,result)
+    for draft in result.get("emails",[]):
+        db.execute("INSERT INTO entries VALUES(%s,'outbox',%s,%s) ON CONFLICT DO NOTHING",
+                   (actor,draft["id"],Jsonb({**draft,"status":"draft"})))
+    users.audit(db,actor,{"routine":prompt,"routineRunId":str(key),**result})
+    notifications.task_finished(db,actor,key,prompt,result)
+    return result
+
+
+def notify_mail(db, job, result):
+    if not job["payload"]["notifyMail"]:
+        return
+    actor=str(job["actor"])
+    prompt=job["payload"]["prompt"]
+    try:
+        address=mail.get(actor)["address"]
+        mail.send(actor,{"to":address,"id":str(job["sid"]),"subject":"个人助理 · 后台任务结果",
+                         "body":prompt+"\n\n"+(result.get("reply") or result.get("error",""))})
+    except Exception:
+        users.audit(db,actor,{"routine":prompt,"error":"邮件通知投递未确认，可在个人通知中查看任务结果。"})
+
+
+def run_manual(db, key, invoke):
+    if not lock(db,"routine-run:",key):
         return {"status":"running"}
     try:
         with db.transaction():
-            row=db.execute("SELECT * FROM routines WHERE id=%s",(key,)).fetchone()
-            start=now or datetime.now(timezone.utc)
-            if not row:
-                discard(key)
-                return {"status":"removed"}
-            # Scheduler events operate at minute precision. Ignore duplicates and delayed
-            # deliveries that precede the occurrence still recorded in RDS.
-            if (row["due"] > scheduled_at + timedelta(seconds=59) or row["due"] > start or
-                    row["lease_until"] and row["lease_until"] >= start):
+            job=db.execute("SELECT * FROM assistant_jobs WHERE id=%s AND payload ? 'routineRun' FOR UPDATE",(key,)).fetchone()
+            if not job or job["status"] in ("done","failed"):
                 return {"status":"stale"}
-            actor=str(row["actor"])
-            agenda=users.entries(db,actor,"events")
+            start_run(db,key)
+        result=execute(db,job,invoke)
+        with db.transaction():
+            result=finish_run(db,job,result)
+        notify_mail(db,job,result)
+        return {"status":"done"}
+    finally:
+        unlock(db,"routine-run:",key)
+
+
+def new_mail(row):
+    messages=mail.inbox(str(row["actor"]))
+    previous=row["mail_marker"]
+    current=messages[0]["marker"] if messages else ""
+    fresh=[]
+    if previous is not None and previous!=current:
+        for message in messages:
+            if message["marker"]==previous:
+                break
+            fresh.append(message)
+    return fresh,current
+
+
+def advance(db, row, schedule, current_time, mark):
+    current=db.execute("SELECT due FROM routines WHERE id=%s FOR UPDATE",(row["id"],)).fetchone()
+    if not current or current["due"]!=row["due"]:
+        return
+    following=next_due(row,schedule,current_time)
+    if following:
+        db.execute("UPDATE routines SET due=%s,mail_marker=%s,lease=NULL,lease_until=NULL WHERE id=%s",
+                   (following,mark,row["id"]))
+    else:
+        db.execute("DELETE FROM routines WHERE id=%s",(row["id"],))
+
+
+def run(db, key, scheduled_at, invoke, *, now=None):
+    # PostgreSQL releases the session lock if the Lambda process exits.
+    if not lock(db,"routine:",key):
+        return {"status":"running"}
+    try:
+        row=db.execute("SELECT * FROM routines WHERE id=%s",(key,)).fetchone()
+        start=now or datetime.now(timezone.utc)
+        if not row:
+            discard(key)
+            return {"status":"removed"}
+        if (row["due"] > scheduled_at + timedelta(seconds=59) or row["due"] > start or
+                row["lease_until"] and row["lease_until"] >= start):
+            return {"status":"stale"}
 
         mark=row["mail_marker"]
-        inbox=[]
-        try:
-            if row["on_mail"]:
-                messages=mail.inbox(actor)
-                current=messages[0]["marker"] if messages else ""
-                if mark is not None and current!=mark:
-                    for message in messages:
-                        if message["marker"]==mark:
-                            break
-                        inbox.append(message)
-                mark=current
-            elif row["sync_mail"]:
-                inbox=mail.inbox(actor)
-            result = None
-        except Exception:
-            result={"error":"后台任务无法获取邮箱，请检查邮箱连接。"}
-
-        sid=None
-        if result is not None or not row["on_mail"] or inbox:
-            with db.transaction():
-                sid=users.conversation(db,actor,None)
-            if result is None:
-                payload={"prompt":row["prompt"],"background":True,"actor":actor,"timeZone":row["zone"],"agenda":agenda,"inbox":inbox}
-                try:
-                    result=invoke(payload,sid)
-                except Exception:
-                    result={"error":"后台任务调用失败，请稍后重试。"}
-
-        with db.transaction():
-            current=db.execute("SELECT due FROM routines WHERE id=%s FOR UPDATE",(key,)).fetchone()
-            if not current or current["due"]!=row["due"]:
-                return {"status":"removed"}
-            if result is not None:
-                channels.save_drafts(db,actor,result)
-                for draft in result.get("emails",[]):
-                    db.execute("INSERT INTO entries VALUES(%s,'outbox',%s,%s) ON CONFLICT DO NOTHING",
-                               (actor,draft["id"],Jsonb({**draft,"status":"draft"})))
-                users.audit(db,actor,{"routine":row["prompt"],"sessionId":sid,**result})
-            following=next_due(row,scheduled_at,now or datetime.now(timezone.utc))
-            if following:
-                db.execute("UPDATE routines SET due=%s,mail_marker=%s,lease=NULL,lease_until=NULL WHERE id=%s",(following,mark,key))
-            else:
-                db.execute("DELETE FROM routines WHERE id=%s",(key,))
-
-        if result is not None and row["notify_mail"]:
+        inbox,error=None,None
+        if row["on_mail"]:
             try:
-                address=mail.get(actor)["address"]
-                mail.send(actor,{"to":address,"id":sid,"subject":"个人助理 · 后台任务结果",
-                                 "body":row["prompt"]+"\n\n"+(result.get("reply") or result.get("error",""))})
+                inbox,mark=new_mail(row)
             except Exception:
-                users.audit(db,actor,{"routine":row["prompt"],"error":"邮件通知投递未确认，可在活动记录中查看任务结果。"})
-        return {"status":"done" if result is not None else "no_new_mail"}
+                error="后台任务无法获取邮箱，请检查邮箱连接。"
+            if inbox==[] and not error:
+                with db.transaction():
+                    advance(db,row,scheduled_at,now or datetime.now(timezone.utc),mark)
+                return {"status":"no_new_mail"}
+
+        run_id=uuid.uuid5(key,scheduled_at.astimezone(timezone.utc).isoformat())
+        with db.transaction():
+            job=create_run(db,run_id,row["actor"],row["prompt"],row["zone"],row["sync_mail"],row["notify_mail"],key)
+            start_run(db,run_id)
+        result=execute(db,job,invoke,inbox=inbox,initial_error=error)
+        with db.transaction():
+            result=finish_run(db,job,result)
+            advance(db,row,scheduled_at,now or datetime.now(timezone.utc),mark)
+        notify_mail(db,job,result)
+        return {"status":"done"}
     finally:
-        db.execute("SELECT pg_advisory_unlock(hashtextextended(%s,0))",("routine:"+str(key),))
+        unlock(db,"routine:",key)
 
 
 def handle_event(event, _context):
@@ -211,13 +356,15 @@ def handle_event(event, _context):
     if not os.getenv("DB_APP_PASSWORD"):
         os.environ["DB_APP_PASSWORD"]=boto3.client("secretsmanager").get_secret_value(
             SecretId=os.environ["DB_APP_SECRET_ARN"])["SecretString"]
-    key=uuid.UUID(event["routineId"])
-    time=datetime.fromisoformat(event["scheduledAt"])
-    if time.tzinfo is None:
-        raise ValueError("Expected timezone-aware scheduled time")
     with users.connect() as db:
         db.autocommit=True
-        return run(db,key,time,invoke)
+        if "runId" in event:
+            return run_manual(db,uuid.UUID(event["runId"]),invoke)
+        key=uuid.UUID(event["routineId"])
+        scheduled_at=datetime.fromisoformat(event["scheduledAt"])
+        if scheduled_at.tzinfo is None:
+            raise ValueError("Expected timezone-aware scheduled time")
+        return run(db,key,scheduled_at,invoke)
 
 
 def backfill():

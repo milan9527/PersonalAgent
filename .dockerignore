@@ -40,3 +40,4 @@
 !harness/stock-requirements.txt
 
 !backend/routines.py
+!backend/notifications.py

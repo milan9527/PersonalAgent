@@ -62,11 +62,13 @@ class RoutineExecution(unittest.TestCase):
         self.assertEqual(self.run_event(self.due),{"status":"done"})
         self.assertEqual(self.run_event(self.due),{"status":"removed"})
         self.invoke.assert_called_once()
-        payload,sid=self.invoke.call_args.args
+        payload,sid,progress=self.invoke.call_args.args
         self.assertEqual(payload["actor"],str(self.actor))
         self.assertTrue(payload["background"])
+        self.assertTrue(callable(progress))
         records=self.db.execute("SELECT data FROM activity").fetchall()
         self.assertEqual([x["data"]["sessionId"] for x in records],[sid])
+        self.assertEqual(self.db.execute("SELECT count(*) AS count FROM notifications WHERE read_at IS NULL").fetchone()["count"],1)
         self.assertIsNone(self.db.execute("SELECT * FROM routines").fetchone())
         discard.assert_called_once_with(self.key)
 
@@ -88,3 +90,28 @@ class RoutineExecution(unittest.TestCase):
         self.assertEqual(self.invoke.call_args.args[0]["inbox"],[{"marker":"new"}])
         row=self.db.execute("SELECT due,mail_marker FROM routines").fetchone()
         self.assertEqual(row,{"due":self.due+timedelta(minutes=10),"mail_marker":"new"})
+
+    def test_manual_background_reports_progress_and_failure_notification(self):
+        key=uuid.uuid4()
+        routines.create_run(self.db,key,self.actor,"研究任务","Asia/Shanghai",False,False,None)
+        def invoke(payload,sid,progress):
+            progress({"stage":"tool","tool":"search_web"})
+            progress({"stage":"answering","preview":"未完成文本"})
+            job=self.db.execute("SELECT * FROM assistant_jobs WHERE id=%s",(key,)).fetchone()
+            self.assertEqual(job["status"],"running")
+            self.assertEqual(job["result"]["progress"]["stage"],"answering")
+            self.assertNotIn("preview",job["result"]["progress"])
+            return {"error":"测试超时"}
+        self.assertEqual(routines.run_manual(self.db,key,invoke),{"status":"done"})
+        self.assertEqual(routines.run_manual(self.db,key,invoke),{"status":"stale"})
+        from backend import notifications
+        feed=notifications.handle(self.db,self.actor,{"op":"list"})
+        self.assertEqual(feed["unread"],1)
+        self.assertEqual(feed["items"][0]["data"]["runId"],str(key))
+        self.assertEqual(feed["items"][0]["data"]["status"],"failed")
+        id_=feed["items"][0]["id"]
+        notifications.handle(self.db,uuid.uuid4(),{"op":"read","id":id_})
+        self.assertEqual(notifications.status(self.db,self.actor)["unread"],1)
+        notifications.handle(self.db,self.actor,{"op":"read","id":id_})
+        self.assertEqual(notifications.status(self.db,self.actor)["unread"],0)
+        self.assertIsNotNone(notifications.handle(self.db,self.actor,{"op":"list"})["items"][0]["read_at"])

@@ -3,6 +3,7 @@ import {agentsView} from './agents.js';
 import {projectsView,briefsView} from './workspaces.js';
 import {renderCapabilities} from './capabilities.js';
 import { renderChannels } from './channels.js';
+import {noticesView, routineView, showRoutine} from './notifications.js';
 import {openDocument,downloadDocument,merchantLinks,assistantReply,uploadDocument} from './documents.js';
 async function request(path, body, polling=false) {
   const controller=new AbortController();
@@ -20,10 +21,10 @@ async function request(path, body, polling=false) {
 const pause=delay=>new Promise(resolve=>setTimeout(resolve,delay));
 const retryable=error=>error instanceof TypeError||error.name==='AbortError'||error.status===429||error.status>=500;
 
-async function readJobStream(id, onProgress, signal){
+async function readUpdates(body, consume, signal){
   const response=await fetch('/api/job-stream',{method:'POST',credentials:'same-origin',signal,
     headers:{'Content-Type':'application/json','X-Personal-Request':'1','Accept':'text/event-stream'},
-    body:JSON.stringify({id})});
+    body:JSON.stringify(body)});
   if(response.status===401){location.reload();throw new Error('请重新登录。');}
   if(!response.ok||!response.headers.get('Content-Type')?.includes('text/event-stream')||!response.body){
     await response.body?.cancel();
@@ -40,9 +41,8 @@ async function readJobStream(id, onProgress, signal){
       while((end=buffer.indexOf('\n\n'))!==-1){
         const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);
         if(!frame.startsWith('data: '))continue;
-        const job=JSON.parse(frame.slice(6));
-        if(job.status==='done'||job.status==='failed')return job;
-        onProgress?.(job);
+        const update=JSON.parse(frame.slice(6));
+        if(consume(update))return update;
       }
     }
   }finally{await reader.cancel().catch(()=>{});}
@@ -52,7 +52,10 @@ export async function watchJob(id, onProgress, signal){
   let delay=1200;
   while(!signal?.aborted){
     let job;
-    try{job=await readJobStream(id,onProgress,signal);}
+    try{job=await readUpdates({id},update=>{
+      if(update.status==='done'||update.status==='failed')return true;
+      onProgress?.(update);
+    },signal);}
     catch(error){
       if(signal?.aborted)return;
       if(!retryable(error))throw error;
@@ -71,6 +74,18 @@ export async function watchJob(id, onProgress, signal){
     if(job?.status==='done')return job.result;
     if(job?.status==='failed')throw new Error(job.result?.error||'任务失败。');
     await pause(delay);
+  }
+}
+
+async function watchNotifications(consume){
+  for(;;){
+    try{
+      let received=false;
+      await readUpdates({notifications:true},update=>{received=true;consume(update);});
+      if(received){await pause(700);continue;}
+    }catch{}
+    try{consume(await request('notifications',{op:'status'},true));}catch{}
+    await pause(8000);
   }
 }
 
@@ -150,6 +165,28 @@ export function accounts(user,addDrafts) {
   const panel=$('#resource-panel');
   const feedback=$('#resource-feedback');
   let selected=null, revision=0, findItem=null;
+  const bell=$('#notifications-open'), badge=$('#notifications-unread');
+  let notificationState;
+  function updateNotifications(state){
+    notificationState=state;
+    bell.hidden=false;badge.hidden=!state.unread;
+    badge.textContent=state.unread>99?'99+':String(state.unread);
+    bell.setAttribute('aria-label',state.unread?'个人通知，'+state.unread+' 条未读':'个人通知');
+  }
+  bell.hidden=false;
+  watchNotifications(state=>{
+    const arrived=notificationState&&notificationState.latest!==state.latest;
+    const changed=arrived||notificationState&&notificationState.unread!==state.unread;
+    updateNotifications(state);
+    if(changed&&selected==='notifications')show('notifications',true);
+    if(arrived&&selected==='routines')show('routines',true);
+  });
+  const openRoutine=id=>showRoutine(id,api,watchJob);
+  async function startRoutine(data){
+    const result=await api('routines',{...data,requestId:crypto.randomUUID(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone});
+    if(selected==='routines')show('routines',true);
+    await openRoutine(result.runId);
+  }
   const queries={files:'',memory:''};
   document.addEventListener('workspace:find',e=>{findItem=e.detail;});
   function revealResult(which){
@@ -159,9 +196,9 @@ export function accounts(user,addDrafts) {
     if(target)requestAnimationFrame(()=>{target.setAttribute('tabindex','-1');target.focus();target.scrollIntoView({block:'center'});});
   }
 
-  async function show(which) {
+  async function show(which, quiet=false) {
     if(document.body.dataset.view!==which)return;
-    const n=++revision; selected=which; panel.replaceChildren();
+    const n=++revision; selected=which; if(!quiet)panel.replaceChildren();
     $('#library-search').hidden=!Object.hasOwn(queries,which);
     if(Object.hasOwn(queries,which)){
       $('#library-query').value=queries[which];
@@ -171,7 +208,7 @@ export function accounts(user,addDrafts) {
     $('#channel-center').hidden=$('#channel-mail').hidden=which!=='channels';
     $('#goal-form').hidden=which!=='goals';
     $('#file-form').hidden=which!=='files';$('#mail-box').hidden=which!=='mail';$('#memory-controls').hidden=which!=='memory';$('#routine-form').hidden=which!=='routines';
-    feedback.textContent='正在读取…';
+    if(!quiet)feedback.textContent='正在读取…';
     try {
       if(which==='admin'){feedback.textContent='';return;}
       if(which==='agents')return await agentsView(panel,feedback,api,button,()=>revision===n,()=>show(which));
@@ -183,6 +220,15 @@ export function accounts(user,addDrafts) {
         const name=findItem?.id===which?findItem.label:null;
         findItem=null;
         await renderCapabilities(panel,feedback,api,()=>n===revision,name);
+        return;
+      }
+      if(which==='notifications'){
+        return await noticesView(panel,feedback,api,openRoutine,updateNotifications,button,()=>n===revision,()=>show(which,true));
+      }
+      if(which==='routines'){
+        const result=await api('routines',{op:'list'});
+        if(n!==revision)return;
+        routineView(panel,feedback,result,button,api,openRoutine,startRoutine,()=>show(which,true));
         return;
       }
       if(which==='channels'){
@@ -288,9 +334,8 @@ export function accounts(user,addDrafts) {
           merchantLinks(card,v.merchants);
           if(v.drafts?.length) card.append(button('核对日程',()=>{addDrafts(v.drafts);navigate('calendar');}));
           if(v.sessionId)card.append(button('继续对话',()=>{document.dispatchEvent(new CustomEvent('workspace:resume',{detail:v.sessionId}));}));
-        } else {
-          card.append(el('strong',row.prompt),el('p',new Date(row.due).toLocaleString()+' · '+(row.on_mail?'收到新邮件时':{0:'单次',1:'每天',7:'每周'}[row.repeat_days])),
-            button('移除',async()=>{await api('routines',{op:'remove',id:row.id});await show(which);}));
+          if(v.routine&&v.error&&v.sessionId)card.append(button('后台重试',()=>startRoutine(v.routineRunId?
+            {op:'retry',id:v.routineRunId}:{op:'retry',activityId:row.id})));
         }
         panel.append(card);
       }
@@ -359,6 +404,7 @@ export function accounts(user,addDrafts) {
   $('#routine-form').onsubmit=act(async e=>{await api('routines',{op:'add',prompt:$('#routine-prompt').value,
     due:new Date($('#routine-time').value).toISOString(),days:Number($('#routine-repeat').value)||0,onMail:$('#routine-repeat').value==='email',syncMail:$('#routine-mail').checked,notifyMail:$('#routine-notify').checked,zone:Intl.DateTimeFormat().resolvedOptions().timeZone});
     e.target.reset();await show('routines');});
+  setInterval(()=>{if(!document.hidden&&selected==='routines')show('routines',true);},5500);
   setInterval(()=>{if(!document.hidden && (selected==='activity'||selected==='mail'&&panel.querySelector('[data-pending]')))show(selected);},30000);
   window.addEventListener('focus', async()=>{try {const s=await(await fetch('/api/me',{cache:'no-store'})).json();
     if(s.user?.id!==user.id)location.reload();} catch {}});

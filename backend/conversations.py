@@ -53,7 +53,7 @@ def handle(db, actor, body):
                 FROM conversations c
                 LEFT JOIN LATERAL (
                     SELECT created,payload->>'prompt' AS prompt,coalesce(payload->>'channel',
-                        CASE WHEN payload ? 'goalId' THEN 'goal' ELSE 'web' END) AS source
+                        CASE WHEN payload ? 'routineRun' THEN 'routine' WHEN payload ? 'goalId' THEN 'goal' ELSE 'web' END) AS source
                     FROM assistant_jobs WHERE actor=c.actor AND sid=c.id AND payload ? 'prompt' ORDER BY created,id LIMIT 1
                 ) j ON true
                 LEFT JOIN LATERAL (
@@ -116,6 +116,10 @@ def handle(db, actor, body):
         WITH turns AS (
             SELECT 'j-'||j.id::text AS id,j.created,j.payload->>'prompt' AS prompt,j.status,j.result
               FROM assistant_jobs j WHERE j.actor=%s AND j.sid=%s AND j.payload ? 'prompt' AND
+                (NOT (j.payload ? 'routineRun') OR NOT EXISTS (
+                    SELECT 1 FROM activity a WHERE a.actor=j.actor AND a.data->>'sessionId'=j.sid::text
+                    AND a.data->>'routineRunId'=j.id::text
+                )) AND
                 (j.status!='done' OR NOT EXISTS (
                     SELECT 1 FROM activity a WHERE a.actor=j.actor AND a.data->>'sessionId'=j.sid::text
                     AND a.created>=j.created AND a.data->>'prompt'=j.payload->>'prompt'

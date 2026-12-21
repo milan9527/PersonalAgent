@@ -34,7 +34,7 @@ def provision(d, image, runtime, release, db_host, password_arn, subnets, task_s
         statement(["lambda:InvokeFunction"],arn)],
         trust_condition={"StringEquals":{"aws:SourceAccount":d.account},"ArnEquals":{"aws:SourceArn":schedule_group}})
     env={"ROUTINE_SCHEDULE_GROUP":name,"ROUTINE_FUNCTION_ARN":arn,"ROUTINE_SCHEDULER_ROLE":execution_role}
-    config={"Role":lambda_role,"Timeout":260,"MemorySize":512,
+    config={"Role":lambda_role,"Timeout":880,"MemorySize":512,
             "VpcConfig":{"SubnetIds":subnets,"SecurityGroupIds":[task_sg]},
             "ImageConfig":{"EntryPoint":["/usr/local/bin/python","-m","awslambdaric"],
                            "Command":["backend.routines.handle_event"],"WorkingDirectory":"/app"},

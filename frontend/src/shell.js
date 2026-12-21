@@ -1,5 +1,5 @@
 const labels = {home:'工作台',chat:'助理对话',calendar:'日程管理',activity:'活动记录',goals:'目标与计划',projects:'项目空间',briefs:'每日晨报',files:'我的文件',
-  agents:'我的 Agent',memory:'个人记忆',routines:'后台任务',channels:'应用连接',capabilities:'工具与技能',mail:'邮箱与审批',admin:'账号管理'};
+  agents:'我的 Agent',memory:'个人记忆',routines:'后台任务',notifications:'个人通知',channels:'应用连接',capabilities:'工具与技能',mail:'邮箱与审批',admin:'账号管理'};
 export const resourceViews = Object.keys(labels).filter(k=>!['home','chat','calendar'].includes(k));
 let ready=false, online=false, hasAssistant=false, admin=false;
 const $=s=>document.querySelector(s);

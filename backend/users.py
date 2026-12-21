@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS entries(actor uuid NOT NULL REFERENCES accounts ON DE
 CREATE UNIQUE INDEX IF NOT EXISTS agenda_identity ON entries(actor,(value->>'identity')) WHERE kind='events';
 CREATE TABLE IF NOT EXISTS activity(id bigserial PRIMARY KEY, actor uuid NOT NULL REFERENCES accounts ON DELETE CASCADE, created timestamptz DEFAULT now(), data jsonb NOT NULL);
 CREATE INDEX IF NOT EXISTS activity_actor ON activity(actor,id DESC);
+CREATE TABLE IF NOT EXISTS notifications(id bigserial PRIMARY KEY, actor uuid NOT NULL REFERENCES accounts ON DELETE CASCADE,
+    source_key text NOT NULL, created timestamptz NOT NULL DEFAULT now(), read_at timestamptz, data jsonb NOT NULL,
+    UNIQUE(actor,source_key));
+CREATE INDEX IF NOT EXISTS notifications_actor ON notifications(actor,id DESC);
+CREATE INDEX IF NOT EXISTS notifications_unread ON notifications(actor,id DESC) WHERE read_at IS NULL;
 CREATE TABLE IF NOT EXISTS assistant_jobs(id uuid PRIMARY KEY,actor uuid NOT NULL REFERENCES accounts ON DELETE CASCADE,sid uuid NOT NULL,
     payload jsonb NOT NULL,status text NOT NULL DEFAULT 'queued',result jsonb,created timestamptz DEFAULT now(),started timestamptz);
 CREATE INDEX IF NOT EXISTS personal_job_expiry ON assistant_jobs(started) WHERE payload ? 'action';
@@ -45,6 +50,7 @@ CREATE INDEX IF NOT EXISTS conversation_owner ON conversations(actor);
 CREATE INDEX IF NOT EXISTS job_transcript ON assistant_jobs(actor,sid,created,id) WHERE payload ? 'prompt';
 CREATE INDEX IF NOT EXISTS activity_transcript ON activity(actor,(data->>'sessionId'),id);
 CREATE INDEX IF NOT EXISTS job_queue ON assistant_jobs(created) WHERE status='queued';
+CREATE INDEX IF NOT EXISTS routine_runs ON assistant_jobs(actor,created DESC) WHERE payload ? 'routineRun';
 CREATE TABLE IF NOT EXISTS routines(id uuid PRIMARY KEY, actor uuid NOT NULL REFERENCES accounts ON DELETE CASCADE, prompt text NOT NULL, zone text NOT NULL,
     due timestamptz NOT NULL, repeat_days integer NOT NULL, lease uuid, lease_until timestamptz, sync_mail boolean NOT NULL DEFAULT false);
 CREATE TABLE IF NOT EXISTS channel_links(actor uuid NOT NULL REFERENCES accounts ON DELETE CASCADE,channel text NOT NULL,app text NOT NULL,

@@ -357,6 +357,29 @@ class Deployment:
         self.elb.get_waiter("load_balancer_available").wait(LoadBalancerArns=[lb])
         return alb, tg["TargetGroupArn"], task_sg
 
+    def migrate_database(self, image, execution_role, db_host, credentials, network):
+        container={"name":"migration","image":image,"essential":True,"command":["python","-m","backend.users"],
+                   "environment":[{"name":"DB_HOST","value":db_host}],
+                   "secrets":[{"name":k,"valueFrom":v} for k,v in credentials.items()],
+                   "logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":"/ecs/"+self.name,
+                      "awslogs-region":self.region,"awslogs-stream-prefix":"api"}}}
+        task=self.ecs.register_task_definition(family=self.name+"-migrate",cpu="256",memory="512",
+                executionRoleArn=execution_role,networkMode="awsvpc",requiresCompatibilities=["FARGATE"],
+                runtimePlatform={"cpuArchitecture":"ARM64","operatingSystemFamily":"LINUX"},
+                containerDefinitions=[container])["taskDefinition"]["taskDefinitionArn"]
+        try:
+            launched=self.ecs.run_task(cluster=self.name,taskDefinition=task,launchType="FARGATE",networkConfiguration=network)
+            if not launched["tasks"]:
+                raise RuntimeError(launched["failures"])
+            tid=launched["tasks"][0]["taskArn"]
+            self.ecs.get_waiter("tasks_stopped").wait(cluster=self.name,tasks=[tid],WaiterConfig={"Delay":5,"MaxAttempts":120})
+            finished=self.ecs.describe_tasks(cluster=self.name,tasks=[tid])["tasks"][0]
+            if finished["containers"][0].get("exitCode")!=0:
+                raise RuntimeError("Database migration failed: "+finished.get("stoppedReason",""))
+        finally:
+            self.ecs.deregister_task_definition(taskDefinition=task)
+            self.ecs.delete_task_definitions(taskDefinitions=[task])
+
     def api(self, image, repository, runtime, tg, sg, configured):
         sm, logs = self.client("secretsmanager"), self.client("logs")
         def secret(name, value):
@@ -377,6 +400,11 @@ class Deployment:
             statement(["ecr:BatchGetImage", "ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer"], repository),
             statement(["logs:CreateLogStream", "logs:PutLogEvents"], f"arn:aws:logs:{self.region}:{self.account}:log-group:{group}:*"),
             statement(["secretsmanager:GetSecretValue"], [password["ARN"],owner["ARN"],master])])
+        self.ecs.create_cluster(clusterName=self.name)
+        net = {"awsvpcConfiguration": {"subnets": self.task_subnets, "securityGroups": [sg],
+               "assignPublicIp": "DISABLED" if self.args.private_tasks else "ENABLED"}}
+        self.migrate_database(image,exec_role,db["Endpoint"]["Address"],{
+            "DB_APP_PASSWORD":password["ARN"],"DB_BOOTSTRAP":master,"OWNER_LOGIN":owner["ARN"]},net)
         release = self.control.get_agent_runtime_endpoint(agentRuntimeId=runtime.rsplit("/",1)[-1], endpointName="DEFAULT")["liveVersion"]
         timer_env, timer_policy = timers.provision(self,image,runtime,release,db["Endpoint"]["Address"],password["ARN"],self.args.runtime_subnets,sg)
         task_role = self.role("api", "ecs-tasks.amazonaws.com", [
@@ -406,22 +434,6 @@ class Deployment:
             task = exact
         else:
             task = self.ecs.register_task_definition(**spec, tags=[{"key": "ConfigHash", "value": version}])["taskDefinition"]["taskDefinitionArn"]
-        self.ecs.create_cluster(clusterName=self.name)
-        net = {"awsvpcConfiguration": {"subnets": self.task_subnets, "securityGroups": [sg],
-               "assignPublicIp": "DISABLED" if self.args.private_tasks else "ENABLED"}}
-        import copy
-        migration=copy.deepcopy(spec)
-        migration["family"]=self.name+"-migrate"
-        container=migration["containerDefinitions"][0]
-        container["command"]=["python","-m","backend.users"]
-        container["secrets"] += [{"name":"DB_BOOTSTRAP","valueFrom":master},{"name":"OWNER_LOGIN","valueFrom":owner["ARN"]}]
-        revision=self.ecs.register_task_definition(**migration)["taskDefinition"]["taskDefinitionArn"]
-        launched=self.ecs.run_task(cluster=self.name,taskDefinition=revision,launchType="FARGATE",networkConfiguration=net)
-        if not launched["tasks"]:raise RuntimeError(launched["failures"])
-        tid=launched["tasks"][0]["taskArn"]
-        self.ecs.get_waiter("tasks_stopped").wait(cluster=self.name,tasks=[tid],WaiterConfig={"Delay":5,"MaxAttempts":120})
-        finished=self.ecs.describe_tasks(cluster=self.name,tasks=[tid])["tasks"][0]
-        if finished["containers"][0].get("exitCode")!=0:raise RuntimeError("Database migration failed: "+finished.get("stoppedReason",""))
         found = self.ecs.describe_services(cluster=self.name, services=[self.name])["services"]
         if found and found[0]["status"] == "ACTIVE":
             self.ecs.update_service(cluster=self.name, service=self.name, taskDefinition=task, networkConfiguration=net, desiredCount=1)
@@ -526,7 +538,7 @@ class Deployment:
         rt_image, rt_repo = self.image("runtime", "harness/Dockerfile", [
             "requirements.txt","harness/stock-requirements.txt","harness/stock_skill.py","harness/mcp_connections.py","harness/subagents.py","harness/registry.py","harness/capabilities.json", "harness/extensions.py", "harness/telemetry.py", "harness/aws-mcp-tools.json",
             *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/skill_routing.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/bedrock_models.py", "shared/http_json.py"])
-        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/routines.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
+        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/routines.py","backend/notifications.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
         runtime = self.runtime(rt_image, rt_repo, provider)
         self.transaction_search()
         self.trace_delivery(runtime, self.name+"-runtime")
