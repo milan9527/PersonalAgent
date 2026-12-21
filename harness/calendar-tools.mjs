@@ -282,10 +282,13 @@ function configure(ctx, dir, docs, browser) {
           if(!visited.has(url)||!title.trim()||title.length>240||details.length>2000)throw new Error('请先读取商户公开页面并核对信息');
           return {title,url,details};
         });
-      tool('search_web','使用 AgentCore Web Search 搜索，返回标题、原始网址和摘要。AWS 产品优先用 aws 范围；跨厂商或普通问题用 web。按完整产品名核对标题，再读取原文。',
-        {query:textField('最多 200 字的搜索词，保留产品全名'),scope:{type:'string',enum:['auto','aws','web'],description:'搜索范围，默认 auto'}},['query'],
-        async ({query,scope='auto'})=>{
-          const {stdout}=await runFile('python',['-m','harness.search',query,scope],{cwd:process.env.PERSONAL_APP_ROOT,timeout:55000,maxBuffer:160000});
+      tool('search_web','使用 AgentCore Web Search 搜索。中文检索保留中文原词，并可在同一次调用并行补搜正式名称、当地语言或别名。按用户需要限定已知来源域名。返回标题、网址和摘要。',
+        {query:textField('最多 200 字，保留用户所问的实体和主题'),scope:{type:'string',enum:['auto','aws','web'],description:'AWS 官方资料用 aws，通用搜索用 web'},
+          alternateQuery:textField('可选。针对同一事实的第二种表达，优先用机构正式英文或当地名称；国内主题可用已知全称、证券代码或准确短语。'),
+          domains:{type:'array',items:{type:'string'},maxItems:5,description:'可选。仅在需要限定来源且知道准确域名时填写，最多 5 个。'}},['query'],
+        async ({query,scope='auto',alternateQuery='',domains=[]})=>{
+          const options=JSON.stringify({alternate_query:alternateQuery,domains});
+          const {stdout}=await runFile('python',['-m','harness.search',query,scope,options],{cwd:process.env.PERSONAL_APP_ROOT,timeout:55000,maxBuffer:160000});
           return JSON.parse(stdout);
         });
     }

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from botocore.exceptions import EndpointConnectionError
 
 from harness import bedrock, search, skill_routing
 
@@ -27,6 +28,40 @@ class Search(unittest.TestCase):
         docs.reset_mock()
         self.assertEqual(search.search("AWS Context","aws",allow_aws_fallback=False)["status"],"no_results")
         docs.assert_not_called()
+
+    @patch("harness.search.boto3.client")
+    def test_alternate_query_keeps_both_rankings_and_requested_domain(self, client):
+        def answer(**options):
+            self.assertEqual(options["filters"]["domainFilter"]["include"], ["example.org"])
+            paths = ["zh", "guide#intro", "wrong"] if options["searchQuery"] == "博物馆" else ["official", "guide#hours"]
+            return {"results":[{"title":p, "text":"介绍", "url":"https://www.example.org/" + p} for p in paths]
+                    + [{"title":"外站", "text":"same name", "url":"https://example.org.other.net/"}]}
+        client.return_value.invoke_web_search.side_effect = answer
+        result = search.search("博物馆", "web", alternate_query="museum", domains=["EXAMPLE.org"])
+        self.assertEqual(result["queries"], ["博物馆", "museum"])
+        self.assertEqual([r["title"] for r in result["results"]], ["zh", "official", "guide#intro", "wrong"])
+
+    @patch("harness.search.boto3.client")
+    def test_failure_of_one_query_preserves_the_other(self, client):
+        def answer(**options):
+            if options["searchQuery"] == "东馆":
+                raise EndpointConnectionError(endpoint_url="https://example.org")
+            return {"results":[{"title":"East","text":"Hours","url":"https://example.org/east"}]}
+        client.return_value.invoke_web_search.side_effect = answer
+        result = search.search("东馆", "web", alternate_query="East")
+        self.assertEqual(result["results"][0]["title"],"East")
+        client.return_value.invoke_web_search.reset_mock()
+        self.assertEqual(search.search("East", "web", alternate_query=" EAST ")["queries"], ["East"])
+        client.return_value.invoke_web_search.assert_called_once()
+
+    @patch("harness.search.aws_docs")
+    @patch("harness.search.boto3.client")
+    def test_domain_restriction_survives_aws_fallback(self, client, docs):
+        client.return_value.invoke_web_search.return_value = {"results":[]}
+        docs.return_value = [{"title":"Product","excerpt":"Summary","url":"https://aws.amazon.com/service"}]
+        self.assertEqual(search.search("AWS 服务", "aws", domains=["docs.aws.amazon.com"])["status"], "no_results")
+        with self.assertRaises(ValueError):
+            search.search("官网", "web", domains=["https://example.org/path"])
 
 
 class Converse(unittest.TestCase):

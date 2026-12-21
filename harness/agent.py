@@ -203,6 +203,12 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
                              "已获准的技能、API、文件、搜索结果、程序输出或子 Agent 回执足够时直接作答。"
                              "普通网页用可用的 web_fetch 读取。Browser 用于用户明确要求浏览器，或其他可用方式仍缺所需正文且需要渲染的情况。"
                              "若只有 Browser 能取得所需网页，也可使用。网页不存在、拒绝访问或网络故障时换来源。")
+            if "search_web" in enabled["tools"]:
+                instructions += ("\n用 search_web 查中文问题时，query 保留中文实体和主题。若有可靠别名，"
+                                 "同次用 alternateQuery 补搜机构正式名称、当地语言或证券代码＋主题。"
+                                 "用户限定中文来源时以中文名称或繁简变体补搜，并核实所引页面的语言。"
+                                 "查官网且确知域名时用 domains 限定来源。核对结果是否同时对应所问实体及具体事项；"
+                                 "行业概述、历史资料不能作为某家公司近期进展的依据。")
             if "code_interpreter" in enabled["tools"]:
                 instructions += ("\n用户要求实际运行 Python，或需要程序化提取、批量处理、计算或校验时，"
                                  "编写本次任务的 Python 程序，用 code_interpreter 执行，根据实际输出作答。"
