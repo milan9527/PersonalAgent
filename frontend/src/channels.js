@@ -9,7 +9,70 @@ function action(label,run,info){
   b.onclick=async()=>{b.disabled=true;try{await run();}catch(e){info.textContent=e.message;}finally{b.disabled=false;}};
   return b;
 }
+async function renderMcp(container,api){
+  const info=el('p','正在加载 MCP 连接…','channel-feedback');
+  info.setAttribute('role','status');
+  const add=el('details'),form=el('form',null,'channel-form'),list=el('div',null,'mcp-connections');
+  add.append(el('summary','添加 MCP 服务'),form);
+  for(const field of [
+    {name:'name',label:'连接名称',type:'text',maxLength:60,required:true},
+    {name:'url',label:'MCP 服务地址（HTTPS）',type:'url',maxLength:2048,required:true,placeholder:'https://example.com/mcp'},
+    {name:'token',label:'Bearer Token（可选）',type:'password',maxLength:8192,autocomplete:'off'}
+  ]){
+    const {label,...options}=field,input=Object.assign(el('input'),options),row=el('label',label);
+    row.append(input);form.append(row);
+  }
+  const submit=el('button','连接并读取工具','primary');form.append(submit);
+  container.append(el('h2','自定义 MCP'),el('p','连接 Streamable HTTP 服务，选中工具并保存后，助理可在对话中调用。'),info,add,list);
+  let id=crypto.randomUUID();
+  function render(result){
+    list.replaceChildren();
+    for(const row of result.items){
+      const card=el('section',null,'mcp-connection'),head=el('div',null,'channel-head');
+      head.append(el('strong',row.name),el('span',row.enabled?'已启用':'已暂停','channel-state'+(row.enabled?' connected':'')));
+      card.append(head,el('p',row.url,'mcp-url'));
+      const detail=el('details'),enabled=el('input'),label=el('label',null,'mcp-check');
+      enabled.type='checkbox';enabled.checked=row.enabled;label.append(enabled,el('span','启用此连接'));
+      const count=row.tools.filter(tool=>tool.enabled).length;
+      detail.append(el('summary',`已授权 ${count} / ${row.tools.length} 个工具`),label);
+      const options=[];
+      for(const tool of row.tools){
+        const check=el('input'),choice=el('label',null,'mcp-check'),title=el('span',tool.name);
+        check.type='checkbox';check.checked=tool.enabled;
+        if(tool.description)title.append(el('small',tool.description));
+        choice.append(check,title);detail.append(choice);options.push([check,tool.name]);
+      }
+      const update=(op,extra={})=>api('mcp',{action:'mcp.'+op,id:row.id,revision:row.revision,...extra});
+      const buttons=el('div',null,'toolbar');
+      buttons.append(action('保存权限',async()=>{
+        render(await update('configure',{enabled:enabled.checked,tools:options.filter(([check])=>check.checked).map(([,name])=>name)}));
+        info.textContent='已保存，下一轮对话生效。';
+      },info),action('刷新工具',async()=>{
+        render(await update('refresh'));info.textContent='工具列表已刷新，新工具或说明有变更的工具需重新授权。';
+      },info),action('移除连接',async()=>{
+        if(confirm(`移除「${row.name}」及其工具授权？`)){render(await update('remove'));info.textContent='连接已移除。';}
+      },info));
+      detail.append(buttons);card.append(detail);list.append(card);
+    }
+  }
+  form.onsubmit=async event=>{
+    event.preventDefault();submit.disabled=true;info.textContent='正在连接并读取工具…';
+    try{
+      render(await api('mcp',{action:'mcp.add',id,...Object.fromEntries(new FormData(form))}));
+      form.reset();add.open=false;id=crypto.randomUUID();
+      info.textContent='连接成功。展开连接，选择要授权的工具。';
+      list.firstElementChild?.querySelector('summary')?.focus();
+    }catch(error){info.textContent=error.message;}
+    finally{submit.disabled=false;}
+  };
+  try{
+    const result=await api('mcp',{action:'mcp.list'});
+    render(result);info.textContent=result.items.length?'':'尚未连接 MCP 服务。';
+  }catch(error){info.textContent=error.message;}
+}
 export async function renderChannels(container,api,admin){
+  const mcp=el('article',null,'channel-card mcp-card');
+  const mcpReady=renderMcp(mcp,api);
   const cards=await Promise.all(Object.entries(platforms).map(async([channel,p])=>{
     const card=el('article',null,'channel-card');const status=el('span','正在读取','channel-state');
     const head=el('div',null,'channel-head'),tile=el('span',null,'tile '+channel);
@@ -45,5 +108,6 @@ export async function renderChannels(container,api,admin){
     }
     return card;
   }));
-  container.replaceChildren(...cards);
+  container.replaceChildren(...cards,mcp);
+  await mcpReady;
 }

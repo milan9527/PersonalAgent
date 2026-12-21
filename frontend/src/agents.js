@@ -78,7 +78,7 @@ export async function agentsView(panel, feedback, api, button, current, refresh)
       options.append(box);
       return () => inputs.filter(i => i.checked).map(i => i.value);
     }
-    const tools = checks('工具', catalog.tools.map(t => [t,toolNames[t] || t]), item?.tools);
+    const tools = checks('工具', catalog.tools.map(t => [t,toolNames[t] || catalog.mcpTools?.[t] || t]), item?.tools);
     const skills = checks('技能', catalog.skills.map(s => [s,s]), item?.skills);
     let files = () => [], attachment;
     if (catalog.tools.includes('read_document')) {

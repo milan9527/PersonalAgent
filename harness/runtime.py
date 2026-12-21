@@ -157,6 +157,9 @@ class Runtime(JsonHandler):
         if action.startswith("extensions."):
             from harness import registry
             return self.send_json(200,registry.manage(STATE/actor,action,body))
+        if action.startswith("mcp.") and actor:
+            from harness import mcp_connections
+            return self.send_json(200,mcp_connections.manage(STATE/actor,action,body))
         if action.startswith("memory.") and action in ("memory.list","memory.save","memory.update","memory.delete"):
             return self.send_json(200,personal.memory(action,actor,os.environ["MEMORY_ID"],body))
         if action.startswith("projects."):

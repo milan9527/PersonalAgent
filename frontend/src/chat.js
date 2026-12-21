@@ -22,7 +22,7 @@ function progressText(state,progress={},created){
   const parts=[state==='queued'?'等待执行':stages[progress.stage]||'正在执行'];
   for(const a of progress.agents||[])parts.push(a.name+' · '+({running:'执行中',done:'已完成',failed:'失败'}[a.status]||a.status)+(a.tool?' · '+(tools[a.tool]||a.tool):''));
   if(progress.step)parts.push('第 '+progress.step+' 步');
-  if(progress.tool)parts.push((progress.stage==='tool'?'正在调用：':'最近调用：')+(tools[progress.tool]||progress.tool));
+  if(progress.tool)parts.push((progress.stage==='tool'?'正在调用：':'最近调用：')+(progress.toolLabel||tools[progress.tool]||progress.tool));
   if(progress.calls)parts.push('已调用工具 '+progress.calls+' 次');
   const seconds=Math.floor((Date.now()-Date.parse(String(created).replace(' ','T').replace(/([+-]\d{2})$/,'$1:00')))/1000);
   if(seconds>=0)parts.push('已用时 '+(seconds>=60?Math.floor(seconds/60)+' 分 ':'')+seconds%60+' 秒');
@@ -162,7 +162,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     if(result.tools?.length){
       const counts=new Map();
       for(const name of result.tools)counts.set(name,(counts.get(name)||0)+1);
-      const labels=[...counts].map(([name,count])=>(tools[name]||name)+(count>1?' × '+count:'')+
+      const labels=[...counts].map(([name,count])=>(result.toolLabels?.[name]||tools[name]||name)+(count>1?' × '+count:'')+
         (result.toolIssues?.includes(name)?'（含未完成调用）':''));
       answer.append(element('small','本轮调用：'+labels.join(' · ')));
     }
@@ -174,7 +174,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     for(const child of result.agents||[]){
       const detail=element('details','','child-result');
       detail.append(element('summary',child.name+' · '+(child.status==='done'?'已完成':'失败')));
-      if(child.tools?.length)detail.append(element('small',child.tools.map(t=>tools[t]||t).join(' · ')));
+      if(child.tools?.length)detail.append(element('small',child.tools.map(t=>child.toolLabels?.[t]||tools[t]||t).join(' · ')));
       if(child.status==='done')detail.append(assistantReply({reply:child.reply,sources:child.sources||[]}));
       else detail.append(element('p',child.error||'执行失败。'));
       for(const doc of child.documentSources||[])detail.append(fileSource(doc));

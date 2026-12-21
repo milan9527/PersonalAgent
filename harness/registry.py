@@ -51,6 +51,7 @@ def entry(name, changes):
 
 
 def snapshot(folder, *, for_subagent=False):
+    from harness import mcp_connections
     changes = config(folder)
     enabled = {"skills":{}, "tools":{}}
     for name,(kind,_) in ITEMS.items():
@@ -62,6 +63,7 @@ def snapshot(folder, *, for_subagent=False):
                 enabled[kind][name]["builtin"] = CORE[name]
             elif name in BASIC:
                 enabled[kind][name]["basic"] = BASIC[name]
+    enabled["tools"].update(mcp_connections.snapshot(folder))
     return enabled
 
 

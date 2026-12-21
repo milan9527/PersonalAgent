@@ -145,7 +145,7 @@ class Api(JsonHandler):
                 if self.path=="/live/api/job-stream":
                     self.path="/api/job-stream"
                 if self.channel_callback():return
-                if self.path not in ("/api/login","/api/logout","/api/users","/api/store","/api/calendar","/api/mail","/api/job","/api/job-stream","/api/channel-drafts","/api/conversations","/api/channels","/api/briefs","/api/goals","/api/activity","/api/routines","/api/assistant","/api/personal"):
+                if self.path not in ("/api/login","/api/logout","/api/users","/api/store","/api/calendar","/api/mail","/api/job","/api/job-stream","/api/channel-drafts","/api/conversations","/api/channels","/api/mcp","/api/briefs","/api/goals","/api/activity","/api/routines","/api/assistant","/api/personal"):
                     return self.send_json(404,{})
                 return self.account_request()
             except UniqueViolation: return self.send_json(409,{"error":"该记录已存在。"})
@@ -247,6 +247,20 @@ class Api(JsonHandler):
             return self.send_json(200,{"ok":True},{"Set-Cookie":f"{users.COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800"})
         if path=="/api/job-stream":
             return self.stream_job(uuid.UUID(body["id"]))
+        if path=="/api/mcp":
+            with users.connect() as db:
+                account=users.actor(db,self.headers)
+            if not account:
+                return self.send_json(401,{"error":"请先登录。"})
+            action=body.get("action")
+            if action not in ("mcp.list","mcp.add","mcp.refresh","mcp.configure","mcp.remove"):
+                raise ValueError("未知 MCP 操作。")
+            actor=account["id"]
+            payload={key:body[key] for key in ("id","name","url","token","tools","enabled","revision") if key in body}
+            payload.update(action=action,actor=actor)
+            sid=uuid.uuid5(uuid.UUID(actor),"personal-library-v3")
+            result=invoke(payload,str(sid))
+            return self.send_json(400 if result.get("error") else 200,result)
         with users.connect() as db:
             account=users.actor(db,self.headers)
             if not account: return self.send_json(401,{"error":"请先登录。"})
@@ -439,6 +453,8 @@ stopping = threading.Event()
 def job_progress(job_id):
     state = {"stage":"starting", "calls":0}
     def update(event):
+        if event.get("stage") == "tool":
+            state.pop("toolLabel",None)
         state.update(event)
         if event.get("stage") == "tool":
             state["calls"] += 1

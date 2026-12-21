@@ -214,6 +214,10 @@ class Deployment:
             raise ValueError(f"Code Interpreter {name} requires PUBLIC network mode")
         return interpreter
 
+    def mcp_secret_policy(self):
+        return statement(["secretsmanager:CreateSecret","secretsmanager:GetSecretValue","secretsmanager:DeleteSecret"],
+                         f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{self.name}/mcp/*")
+
     def runtime(self, image, repository, provider):
         control, name = self.control, self.name.replace("-", "_")
         agent_arn = f"arn:aws:bedrock-agentcore:{self.region}:{self.account}"
@@ -234,6 +238,7 @@ class Deployment:
         storage.update(prepare_knowledge(self))
         gateway_network(self,storage)
         role_rules.extend([
+            self.mcp_secret_policy(),
             statement(["bedrock-agentcore:InvokeGateway"], storage["knowledge_arn"]),
             statement(["bedrock-agentcore:CreateEvent","bedrock-agentcore:ListEvents","bedrock-agentcore:DeleteEvent","bedrock-agentcore:RetrieveMemoryRecords","bedrock-agentcore:ListMemoryRecords",
                        "bedrock-agentcore:BatchCreateMemoryRecords","bedrock-agentcore:BatchUpdateMemoryRecords","bedrock-agentcore:GetMemoryRecord","bedrock-agentcore:DeleteMemoryRecord"],
@@ -269,7 +274,7 @@ class Deployment:
                     "networkConfiguration": {"networkMode": "VPC","networkModeConfig":{"subnets": self.args.runtime_subnets,"securityGroups":[storage["rt_sg"]]}}, "protocolConfiguration": {"serverProtocol": "HTTP"},
                     "filesystemConfigurations": [{"efsAccessPoint": {"mountPath": "/mnt/personal","accessPointArn":storage["ap"]}}],
                     "environmentVariables": {"PERSONAL_ASSISTANT_HOME": "/mnt/personal","MEMORY_ID":storage["memory"],"KNOWLEDGE_GATEWAY_URL":storage["knowledge_url"],"ENABLE_BROWSER":"1",
-                    "CODE_INTERPRETER_ID":interpreter["codeInterpreterId"],
+                    "CODE_INTERPRETER_ID":interpreter["codeInterpreterId"],"MCP_SECRET_PREFIX":self.name+"/mcp",
                     "UNIFIED_TRACES_DESTINATION_ENABLED":"true","OTEL_PROPAGATORS":"tracecontext,xray,baggage",
                     "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT":"false","OTEL_PYTHON_DISABLED_INSTRUMENTATIONS":"botocore,bedrock",
                     "OTEL_RESOURCE_ATTRIBUTES":"deployment.environment.name=production","OTEL_TRACES_SAMPLER":"always_on",
@@ -512,7 +517,7 @@ class Deployment:
         subprocess.run(["npm", "ci"], cwd=ROOT, check=True)
         subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True)
         rt_image, rt_repo = self.image("runtime", "harness/Dockerfile", [
-            "requirements.txt","harness/stock-requirements.txt","harness/stock_skill.py","harness/subagents.py","harness/registry.py","harness/capabilities.json", "harness/extensions.py", "harness/telemetry.py", "harness/aws-mcp-tools.json",
+            "requirements.txt","harness/stock-requirements.txt","harness/stock_skill.py","harness/mcp_connections.py","harness/subagents.py","harness/registry.py","harness/capabilities.json", "harness/extensions.py", "harness/telemetry.py", "harness/aws-mcp-tools.json",
             *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/skill_routing.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/bedrock_models.py", "shared/http_json.py"])
         api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
         runtime = self.runtime(rt_image, rt_repo, provider)

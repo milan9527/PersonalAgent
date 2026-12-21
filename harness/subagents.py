@@ -73,10 +73,11 @@ def manage(folder, action, body):
         return {"items":[{"id":item["id"], "name":item["name"], "description":item["instructions"][:100]}
                          for item in profiles(folder).values() if item["mode"] != "off"]}
     enabled = registry.snapshot(folder, for_subagent=True)
-    tools = sorted(READ_TOOLS.intersection(enabled["tools"]))
+    mcp_tools = {k:v["label"] for k,v in enabled["tools"].items() if "mcp" in v}
+    tools = sorted(READ_TOOLS.intersection(enabled["tools"]) | mcp_tools.keys())
     skills = sorted(enabled["skills"])
     if action == "agents.list":
-        return {"items": list(profiles(folder).values()), "tools": tools, "skills": skills,
+        return {"items": list(profiles(folder).values()), "tools": tools, "mcpTools":mcp_tools, "skills": skills,
                 "files": documents.listing(folder / "documents")}
     folder.mkdir(mode=0o700, exist_ok=True, parents=True)
     with (folder / ".agents.lock").open("a") as lock:
@@ -146,7 +147,7 @@ def access(profile, enabled):
         # leaf tools. An account-level revocation still takes effect on every turn.
         adapters = {k: enabled["tools"][k] for k in ("a_stock_quote", "a_stock_kline") if k in enabled["tools"]}
         skills["a-stock-data"] = {**skills["a-stock-data"], "adapters": adapters}
-    return {"tools": {k: v for k, v in enabled["tools"].items() if k in READ_TOOLS and k in profile["tools"]},
+    return {"tools": {k: v for k, v in enabled["tools"].items() if (k in READ_TOOLS or "mcp" in v) and k in profile["tools"]},
             "skills": skills}
 
 
@@ -219,7 +220,8 @@ class Team:
                     telemetry.failed(span, type(exc).__name__)
                     raise
             self.report(item, "done", reply=result["reply"][:12000], sources=result["sources"],
-                        documentSources=result.get("documentSources", []), tools=result["tools"], usedSkills=result.get("usedSkills", []))
+                        documentSources=result.get("documentSources", []), tools=result["tools"], usedSkills=result.get("usedSkills", []),
+                        **({"toolLabels":result["toolLabels"]} if result.get("toolLabels") else {}))
         except Exception as exc:
             logging.warning("Delegation failed: %s", type(exc).__name__)
             message = "子任务超时。" if isinstance(exc, TimeoutError) else f"子任务未完成（{type(exc).__name__}）。"

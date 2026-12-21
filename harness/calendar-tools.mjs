@@ -73,14 +73,14 @@ function configure(ctx, dir, docs, browser) {
   })) : skills;
   const activeTools = [];
   const drafts = [];
-  function tool(name, description, properties, required, execute, skillName, offer) {
+  function tool(name, description, properties, required, execute, skillName, offer, schema) {
     if (profile && !skillName && !Object.hasOwn(profile.tools,name)) return;
     const options = profile?.tools[name] || {};
     const defaults = options.defaults || {};
     description = options.description || description;
     if (!skillName) activeTools.push({name,description,origin:options.builtin?'agentcore':'custom',basic:options.basic || ''});
     const definition = {
-      name, description, parameters: { type: 'object', properties, required:required.filter(k=>!Object.hasOwn(defaults,k)), additionalProperties: false },
+      name, description, parameters: schema || { type: 'object', properties, required:required.filter(k=>!Object.hasOwn(defaults,k)), additionalProperties: false },
       output: {
         schema: { type: 'object', additionalProperties: true },
         render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }]
@@ -132,6 +132,9 @@ function configure(ctx, dir, docs, browser) {
     const registerExtension = (name, description, properties, required) => {
       return tool(name, description, properties, required, args => callExtension(name,args));
     };
+    for(const [name, config] of Object.entries(profile?.tools || {})){
+      if(config.mcp)tool(name,config.description,{},[],args=>callExtension(name,args),undefined,undefined,config.mcp.schema);
+    }
     tool('list_capabilities','列出本账号已启用的基本工具、AgentCore 内置工具、其他自定义工具和技能，含技能版本和来源。',{},[],()=>({tools:activeTools,skills:activeSkills}));
     registerExtension('aws_agentic','调用 AWS Agentic AI。guide 加载 AgentCore 服务技能，status 实时查询本应用 Runtime 默认端点、在线版本和 Memory 状态。',{
       action:{type:'string',enum:['guide','status']},

@@ -261,6 +261,15 @@ def interpret(code, language="python"):
 
 
 def dispatch(tool, args):
+    if tool.startswith("mcp_"):
+        from harness import mcp_connections
+        turn = Path(os.environ["PERSONAL_ASSISTANT_TURN"])
+        profile = json.loads((turn/"extensions.json").read_text())
+        descriptor = profile["tools"].get(tool,{}).get("mcp")
+        if not descriptor:
+            raise ValueError("此轮未授权 MCP 工具。")
+        folder = Path(os.environ["PERSONAL_MCP_ACCOUNT"])
+        return mcp_connections.call(folder,descriptor,args)
     if tool == "code_interpreter" and "url" in args:
         if "code" in args or not os.getenv("CODE_INTERPRETER_ID"):
             raise ValueError("请使用已联网的解释器并单独提供网址。")
