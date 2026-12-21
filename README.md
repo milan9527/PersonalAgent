@@ -7,7 +7,7 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 ## 实现
 
 - **客户端**采用 Vite 和 JavaScript。Android 通过 WebView 打开同一工作区，支持从系统分享菜单发送文字和链接，以及选择和保存文件。登录页和侧栏可检查客户端更新。[网页代码](frontend/) · [共用模块](shared/)
-- **后端**采用 Python，在 ECS Fargate 上处理登录、任务队列、邮件和消息回调。客户端刷新后可以继续查看任务进度和结果。[后端代码](backend/)
+- **后端**采用 Python，在 ECS Fargate 上处理登录、任务队列、邮件和消息回调。对话通过 SSE 实时显示正文和工具进度，客户端刷新后可以重新连接正在执行的任务。[后端代码](backend/)
 - **助理**在 AgentCore Runtime 内运行 DeepSeek Harness，由 Harness 恢复会话并调度工具，默认调用 Amazon Bedrock 上的 GPT-6.2 Sol。OpenTelemetry 将模型和工具调用追踪发送到 CloudWatch。[助理代码](harness/)
 
 在仓库根目录运行 `npm ci` 安装前端依赖。`npm run dev` 启动开发服务器，`npm test` 运行前端测试，`npm run build` 生成 `dist/index.html`。
@@ -16,7 +16,7 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 
 [![PersonalAgent 的 AWS 架构。CloudFront 分发前端，ECS 调用 AgentCore Runtime，RDS、EFS 和 AgentCore Memory 分别保存业务数据、文件和长期记忆。](docs/architecture/personal-agent.png)](docs/architecture/personal-agent.svg)
 
-CloudFront 通过 OAC 读取私有 S3 中的前端资源。API 请求经 API Gateway、VPC Link 和内网 ALB 到达 ECS。RDS for PostgreSQL 保存账号、会话索引和任务状态。Runtime 将 EFS 挂载到 `/mnt/personal`，保存个人文件及 Harness 会话历史。AgentCore Memory 按账号提取和检索长期记忆。部署脚本创建使用 PUBLIC 网络的 AgentCore Code Interpreter，Runtime 通过 `CODE_INTERPRETER_ID` 选择它来读取公开数据并运行代码。
+CloudFront 通过 OAC 读取私有 S3 中的前端资源。普通 API 请求经 API Gateway HTTP API 到达 ECS，实时对话通过启用响应流式传输的 REST API。两条路径共用 VPC Link 和内网 ALB。RDS for PostgreSQL 保存账号、会话索引和任务状态。Runtime 将 EFS 挂载到 `/mnt/personal`，保存个人文件及 Harness 会话历史。AgentCore Memory 按账号提取和检索长期记忆。部署脚本创建使用 PUBLIC 网络的 AgentCore Code Interpreter，Runtime 通过 `CODE_INTERPRETER_ID` 选择它来读取公开数据并运行代码。
 
 ## 功能
 

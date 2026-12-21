@@ -16,7 +16,6 @@
     "papaparse": "5.5.3"
   },
   "devDependencies": {
-    "qrcode-generator": "2.0.4",
     "vite": "7.3.8",
     "vite-plugin-singlefile": "2.3.4"
   }

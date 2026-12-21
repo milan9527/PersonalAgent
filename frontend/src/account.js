@@ -17,6 +17,63 @@ async function request(path, body, polling=false) {
   }finally{clearTimeout(timeout);}
 }
 
+const pause=delay=>new Promise(resolve=>setTimeout(resolve,delay));
+const retryable=error=>error instanceof TypeError||error.name==='AbortError'||error.status===429||error.status>=500;
+
+async function readJobStream(id, onProgress, signal){
+  const response=await fetch('/api/job-stream',{method:'POST',credentials:'same-origin',signal,
+    headers:{'Content-Type':'application/json','X-Personal-Request':'1','Accept':'text/event-stream'},
+    body:JSON.stringify({id})});
+  if(response.status===401){location.reload();throw new Error('请重新登录。');}
+  if(!response.ok||!response.headers.get('Content-Type')?.includes('text/event-stream')||!response.body){
+    await response.body?.cancel();
+    return;
+  }
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let buffer='';
+  try{
+    for(;;){
+      const chunk=await reader.read();
+      if(chunk.done)return;
+      buffer+=decoder.decode(chunk.value,{stream:true});
+      let end;
+      while((end=buffer.indexOf('\n\n'))!==-1){
+        const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);
+        if(!frame.startsWith('data: '))continue;
+        const job=JSON.parse(frame.slice(6));
+        if(job.status==='done'||job.status==='failed')return job;
+        onProgress?.(job);
+      }
+    }
+  }finally{await reader.cancel().catch(()=>{});}
+}
+
+export async function watchJob(id, onProgress, signal){
+  let delay=1200;
+  while(!signal?.aborted){
+    let job;
+    try{job=await readJobStream(id,onProgress,signal);}
+    catch(error){
+      if(signal?.aborted)return;
+      if(!retryable(error))throw error;
+    }
+    if(signal?.aborted)return;
+    if(!job){
+      try{job=await request('job',{id},true);delay=1200;}
+      catch(error){
+        if(!retryable(error))throw error;
+        onProgress?.({reconnecting:true});
+        delay=Math.min(delay*2,8000);
+      }
+      if(signal?.aborted)return;
+      if(job&&!['done','failed'].includes(job.status))onProgress?.(job);
+    }
+    if(job?.status==='done')return job.result;
+    if(job?.status==='failed')throw new Error(job.result?.error||'任务失败。');
+    await pause(delay);
+  }
+}
+
 export async function api(path,body={},onProgress){
   // Retries address an existing job or an idempotent chat submission.
   async function waitForResponse(endpoint,payload){
@@ -24,17 +81,18 @@ export async function api(path,body={},onProgress){
     for(;;){
       try{return await request(endpoint,payload,true);}
       catch(error){
-        if(!(error instanceof TypeError)&&error.name!=='AbortError'&&error.status!==429&&!(error.status>=500))throw error;
+        if(!retryable(error))throw error;
         onProgress?.({reconnecting:true});
-        await new Promise(resolve=>setTimeout(resolve,delay));
+        await pause(delay);
         delay=Math.min(delay*2,8000);
       }
     }
   }
   const result=path==='assistant'&&body.requestId?await waitForResponse(path,body):await request(path,body);
   if(!result.job)return result;
+  if(path==='assistant')return watchJob(result.job,onProgress);
   for(;;){
-    await new Promise(resolve=>setTimeout(resolve,1200));
+    await pause(1200);
     const job=await waitForResponse('job',{id:result.job});
     if(job.status==='done')return job.result;
     if(job.status==='failed')throw new Error(job.result?.error||'任务失败。');

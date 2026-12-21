@@ -4,6 +4,7 @@ from io import BytesIO
 import os
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,12 +36,15 @@ class Messages(BaseHTTPRequestHandler):
             name, args = "propose_event", {"title": "晨间复盘", **slots[0]}
         else:
             name, args = None, {}
-        msg = {"type": "tool_use", "id": uuid.uuid4().hex, "name": name, "input": {}} if name else {"type": "text", "text": "请核对草稿。"}
+        msg = {"type": "tool_use", "id": uuid.uuid4().hex, "name": name, "input": {}} if name else {"type": "text", "text": ""}
         events = [{"type": "message_start", "message": {"usage": {"input_tokens": 8, "output_tokens": 0}}},
                   {"type": "content_block_start", "index": 0, "content_block": msg}]
         if name:
             events.append({"type": "content_block_delta", "index": 0,
                            "delta": {"type": "input_json_delta", "partial_json": json.dumps(args)}})
+        else:
+            for part in ("请核对", "草稿。"):
+                events.append({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":part}})
         events.extend([{"type": "content_block_stop", "index": 0},
                        {"type": "message_delta", "delta": {"stop_reason": "tool_use" if name else "end_turn"},
                         "usage": {"output_tokens": 20}}, {"type": "message_stop"}])
@@ -49,6 +53,9 @@ class Messages(BaseHTTPRequestHandler):
         self.end_headers()
         for event in events:
             self.wfile.write(("event: " + event["type"] + "\ndata: " + json.dumps(event) + "\n\n").encode())
+            self.wfile.flush()
+            if event.get("delta", {}).get("text") == "请核对":
+                time.sleep(0.40)
 
 
 class Integration(unittest.TestCase):
@@ -112,6 +119,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(result["tools"],["find_free_slots","propose_event"])
             self.assertEqual(events[-1],{"stage":"saving"})
             self.assertEqual([e["step"] for e in events if e.get("stage")=="analysis"],[1,2,3])
-            self.assertTrue(all(set(e)<={"stage","step","tool"} for e in events))
+            self.assertEqual([e["preview"] for e in events if e.get("stage")=="answering"],
+                             ["请核对","请核对草稿。"])
+            self.assertEqual(result["reply"], "请核对草稿。")
         with self.assertRaises(ConnectionError):
             read_runtime(BytesIO(b'data: {"heartbeat":true}\n\n'),"text/event-stream",lambda _: None)

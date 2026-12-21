@@ -2,6 +2,7 @@ import {initMentions} from './mentions.js';
 import {sourcePreview} from './workspaces.js';
 import {acceptSharedText} from './android-client.js';
 import {assistantReply,merchantLinks,uploadDocument,openDocument} from './documents.js';
+import {watchJob} from './account.js';
 
 const $ = selector => document.querySelector(selector);
 const sources = {web:'网页',routine:'后台任务',goal:'目标',wechat:'微信服务号',wecom:'企业微信',feishu:'飞书'};
@@ -17,7 +18,7 @@ function action(label,fn,cls='link'){
 }
 
 function progressText(state,progress={},created){
-  const stages={delegating:'子 Agent 正在处理',starting:'正在启动助理',memory:'正在检索相关记忆',analysis:'正在分析',review:'正在整理工具结果',saving:'正在保存答复'};
+  const stages={delegating:'子 Agent 正在处理',starting:'正在启动助理',memory:'正在检索相关记忆',analysis:'正在分析',review:'正在整理工具结果',answering:'正在生成答复',saving:'正在保存答复'};
   const parts=[state==='queued'?'等待执行':stages[progress.stage]||'正在执行'];
   for(const a of progress.agents||[])parts.push(a.name+' · '+({running:'执行中',done:'已完成',failed:'失败'}[a.status]||a.status)+(a.tool?' · '+(tools[a.tool]||a.tool):''));
   if(progress.step)parts.push('第 '+progress.step+' 步');
@@ -33,7 +34,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
   const output=$('#chat-output'),input=$('#request'),status=$('#chat-status'),search=$('#thread-search');
   const list=$('#thread-list'),speak=$('#speak'),newChat=$('#new-chat');
   const request=(op,data={})=>api('conversations',{op,...data});
-  let sid=null,transcriptVersion=0,indexVersion=0,older=null,more=null,refreshTimer,searchTimer;
+  let sid=null,transcriptVersion=0,indexVersion=0,older=null,more=null,refreshTimer,searchTimer,remoteStream;
   let historyLoading=false,remotePending=false,creating=false,composing=false,lastReply='';
   const modelSelect=$('#chat-model');
   let defaultModel='',activeModel='',changingModel=false;
@@ -119,6 +120,21 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     }catch(error){if(version===indexVersion)$('#thread-status').textContent=error.message;return [];}
     finally{if(version===indexVersion)$('#more-threads').disabled=false;}
   }
+  function updatePending(item,job,created){
+    const message=item.querySelector('.chat-progress'),preview=item.querySelector('.chat-preview');
+    if(!message||!preview)return;
+    const follow=output.scrollHeight-output.scrollTop-output.clientHeight<50;
+    if(job.reconnecting)message.textContent='连接中断，正在重新连接这次答复…';
+    else{
+      const progress=job.result?.progress;
+      const label=progressText(job.status,progress,job.created||created);
+      if(message.textContent!==label)message.textContent=label;
+      const text=progress?.preview||'';
+      if(preview.textContent!==text)preview.textContent=text;
+      preview.hidden=!text;
+    }
+    if(follow&&item.isConnected)output.scrollTop=output.scrollHeight;
+  }
   function turn(prompt,result={},state='done',created){
     const item=element('article','','chat-turn');
     const marker=/\n\n附件（我的文件）：([0-9a-f-]{36}) (.+)\n请用 read_document 阅读这个文件。$/u.exec(prompt);
@@ -133,6 +149,12 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     if(state!=='done'){
       const message=element('p',state==='failed'?(result.error||'本次请求失败。'):progressText(state,result.progress,created),state==='failed'?'warning':'chat-progress');
       message.setAttribute('role','status');item.append(message);
+      if(state!=='failed'){
+        const preview=element('div','','answer chat-preview');
+        preview.setAttribute('aria-live','off');preview.hidden=true;
+        item.append(preview);
+        updatePending(item,{status:state,result},created);
+      }
       return item;
     }
     const answer=element('div','','answer');answer.append(assistantReply(result));
@@ -174,6 +196,17 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     if(actions.childElementCount)item.append(actions);
     return item;
   }
+  function followRemote(job,node,id){
+    const controller=new AbortController();
+    remoteStream=controller;
+    watchJob(job.id.slice(2),next=>updatePending(node,next,job.created),controller.signal)
+      .then(()=>{if(!controller.signal.aborted&&sid===id)return readThread();})
+      .catch(error=>{
+        if(controller.signal.aborted||sid!==id)return;
+        status.textContent=error.message;
+        refreshTimer=setTimeout(()=>readThread(),2000);
+      });
+  }
   async function readThread(append=false){
     if(!user||!sid)return;
     const version=++transcriptVersion,id=sid;
@@ -186,20 +219,33 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
       if(status.textContent==='会话连接中断，正在重新加载记录…')status.textContent='';
       const followBottom=!output.childElementCount||output.scrollHeight-output.scrollTop-output.clientHeight<50;
       const items=page.items.slice().reverse(),fragment=document.createDocumentFragment();
-      for(const m of items)fragment.append(turn(m.prompt,m.result||{},m.status,m.created));
+      const active=!append&&sending.get(id);
+      let pending=null,activeFound=false;
+      for(const m of items){
+        const item=turn(m.prompt,m.result||{},m.status,m.created);
+        fragment.append(item);
+        if(m.id==='j-'+active?.requestId){
+          activeFound=true;active.node=item;
+          if(active.latest)updatePending(item,active.latest,m.created);
+        }
+        if(m.id.startsWith('j-')&&['queued','running'].includes(m.status))pending={job:m,node:item};
+      }
       older=page.next;$('#older-turns').hidden=!older;
       if(append){
         const height=output.scrollHeight;output.prepend(fragment);output.scrollTop+=output.scrollHeight-height;
       }else{
+        remoteStream?.abort();remoteStream=null;
         remotePending=items.some(m=>['queued','running'].includes(m.status));
-        if(sending.has(id)&&!remotePending&&items.at(-1)?.prompt!==sending.get(id).prompt) {
-          const active=sending.get(id);fragment.append(turn(active.prompt,{},'queued',active.created));
+        if(active&&!activeFound&&items.at(-1)?.prompt!==active.prompt){
+          active.node=turn(active.prompt,{},'queued',active.created);
+          if(active.latest)updatePending(active.node,active.latest,active.created);
+          fragment.append(active.node);
         }
         output.replaceChildren(fragment);if(followBottom)output.scrollTop=output.scrollHeight;
         const latest=items.filter(m=>m.result?.reply).at(-1);
         lastReply=latest?.result.reply||'';speak.hidden=!lastReply||!window.speechSynthesis;
+        if(pending&&!active)followRemote(pending.job,pending.node,id);
       }
-      if(remotePending&&!sending.has(id))refreshTimer=setTimeout(()=>readThread(),2000);
     }catch(error){
       if(version===transcriptVersion){
         if(error.message.includes("会话不存在")){await select(null);await loadIndex();return;}
@@ -214,7 +260,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
   async function select(id){
     mentions?.close();
     if(sid!==id){unsent.set(sid,input.value);input.value=unsent.get(id)||'';}
-    sid=id;transcriptVersion++;clearTimeout(refreshTimer);
+    sid=id;transcriptVersion++;clearTimeout(refreshTimer);remoteStream?.abort();remoteStream=null;
     remotePending=false;historyLoading=Boolean(user&&id);lastReply='';speak.hidden=true;
     window.speechSynthesis?.cancel();status.textContent='';output.replaceChildren();$('#older-turns').hidden=true;
     if(id){sessionStorage.setItem(sessionKey,id);if(user)localStorage.setItem(sessionKey,id);}
@@ -304,19 +350,16 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
       catch(error){status.textContent=error.message;return;}
       finally{creating=false;setControls();}
     }
-    const id=sid,flight={prompt,created:new Date().toISOString()};transcriptVersion++;
+    const id=sid,flight={prompt,created:new Date().toISOString(),requestId:crypto.randomUUID()};transcriptVersion++;
     attachments.delete(originalId);showAttachment();sending.set(id,flight);setControls();input.value='';unsent.delete(id);status.textContent='';
-    const pending=turn(prompt,{},'queued',flight.created);output.append(pending);output.scrollTop=output.scrollHeight;
+    flight.node=turn(prompt,{},'queued',flight.created);output.append(flight.node);output.scrollTop=output.scrollHeight;
     try{
       const args={prompt,sessionId:id,timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
       if(attachment)args.attachmentId=attachment.id;
       let result;
-      if(user)result=await api('assistant',{...args,requestId:crypto.randomUUID()},job=>{
-        if(sid!==id)return;
-        const message=output.querySelector('.chat-turn:last-child .chat-progress');
-        if(!message)return;
-        if(job.reconnecting)message.textContent='连接中断，正在重新查询任务进度…';
-        else message.textContent=progressText(job.status,job.result?.progress,job.created||flight.created);
+      if(user)result=await api('assistant',{...args,requestId:flight.requestId},job=>{
+        flight.latest=job;
+        if(sid===id)updatePending(flight.node,job,flight.created);
       });
       else{
         args.agenda=await agenda();
@@ -325,12 +368,13 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
       }
       if(sid===id){
         if(!user){sid=result.sessionId;sessionStorage.setItem(sessionKey,sid);}
-        pending.replaceWith(turn(prompt,result));lastReply=result.reply;speak.hidden=!window.speechSynthesis;
-        addProposals(result.drafts||[]);output.scrollTop=output.scrollHeight;
+        const follow=output.scrollHeight-output.scrollTop-output.clientHeight<50;
+        flight.node.replaceWith(turn(prompt,result));lastReply=result.reply;speak.hidden=!window.speechSynthesis;
+        addProposals(result.drafts||[]);if(follow)output.scrollTop=output.scrollHeight;
       }
     }catch(error){
       if(attachment)attachments.set(id,attachment);
-      if(sid===id){showAttachment();status.textContent=error.message;input.value=question;pending.replaceWith(turn(prompt,{error:error.message},'failed'));}
+      if(sid===id){showAttachment();status.textContent=error.message;input.value=question;flight.node.replaceWith(turn(prompt,{error:error.message},'failed'));}
       else unsent.set(id,question);
     }finally{
       sending.delete(id);setControls();

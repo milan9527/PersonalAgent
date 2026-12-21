@@ -70,6 +70,7 @@ h2{font-size:19px;line-height:1.45;letter-spacing:-.03em}h3{font-size:16px}
 .chat-turn{margin-top:16px}
 .user-message{margin-left:auto;width:fit-content;max-width:85%;background:#edf3e9;border-radius:10px 10px 2px 10px;padding:8px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
 .answer{margin-top:10px;padding-left:10px;border-left:2px solid #b6c9ad;overflow-wrap:anywhere}.answer small{font-size:12px}
+.chat-preview{white-space:pre-wrap}
 .chat-progress{display:flex;align-items:baseline;gap:.55rem;color:var(--quiet);padding:10px 0;font-variant-numeric:tabular-nums}
 .chat-progress::before{content:"";flex:none;width:.55rem;height:.55rem;border-radius:50%;background:var(--accent,#28675d)}
 @media(prefers-reduced-motion:no-preference){.chat-progress::before{animation:chat-pulse 1.8s ease-in-out infinite}}
@@ -227,20 +228,12 @@ body[data-view=chat] #primary-column>*{width:100%}body[data-view=chat]:not(.offl
 
 .workspace-editor{display:grid;gap:.65rem;margin:.6rem 0;max-width:45rem}.workspace-editor label{display:grid;gap:.3rem}.workspace-editor input[type="checkbox"]{width:auto}.workspace-editor label:has(input[type="checkbox"]){display:flex;align-items:center;gap:.55rem}.source-dialog{max-width:min(54rem,92vw);max-height:80vh;border:1px solid #b4c4be;border-radius:12px;padding:1.3rem}.source-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere}.source-dialog::backdrop{background:#16312d70}
 
-/* Keep the QR quiet zone visible against both the hero and the login panel. */
-.android-download{display:flex;align-items:center;gap:14px;color:var(--ink)}
-.android-download img{display:block;flex:none;width:135px;height:135px;image-rendering:pixelated;background:white}
-.android-install{font-size:15px;font-weight:650;text-underline-offset:3px}
-.android-download p{font-size:13px;color:var(--quiet);margin-top:5px}
-.login-inner .android-download{margin-top:22px;padding-top:15px;border-top:1px solid var(--line)}
-#welcome .android-download{flex:none;margin:14px clamp(18px,3vw,38px) 14px auto;padding:7px 17px 7px 7px;border-radius:12px;background:white}
-.android-update,.android-client .android-download{display:none}
+.android-update{display:none}
 .android-client .android-update{display:inline-flex;min-height:44px;align-self:flex-start}
 .login-inner .android-update{margin-top:12px}
 #sidebar .android-update{margin:0 18px}
 @media(max-width:680px){
   #welcome{flex-wrap:wrap}
-  #welcome .android-download{margin:0 18px 18px}
   #welcome .hero-copy{width:100%}
 }
 

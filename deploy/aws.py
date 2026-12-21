@@ -12,7 +12,7 @@ from pathlib import Path
 
 import boto3
 from botocore.exceptions import ClientError
-from storage import prepare, gateway
+from storage import prepare, gateway, stream_gateway
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BEDROCK_MODEL = "us.openai.gpt-6.2-sol"
@@ -435,11 +435,14 @@ class Deployment:
         if not oac:
             oac = self.cf.create_origin_access_control(OriginAccessControlConfig={"Name": self.name,
                 "SigningBehavior": "always", "SigningProtocol": "sigv4", "OriginAccessControlOriginType": "s3"})["OriginAccessControl"]
-        api_domain = gateway(self, alb)
+        api_domain, link_id = gateway(self, alb)
+        stream_domain = stream_gateway(self, alb, link_id)
+        origin_config = {"HTTPPort":80,"HTTPSPort":443,"OriginProtocolPolicy":"https-only",
+                         "OriginSslProtocols":{"Quantity":1,"Items":["TLSv1.2"]},"OriginReadTimeout":60}
         origins = [{"Id": "site", "DomainName": f"{self.bucket}.s3.{self.region}.amazonaws.com",
                     "OriginAccessControlId": oac["Id"], "S3OriginConfig": {"OriginAccessIdentity": ""}},
-                   {"Id": "api", "DomainName": api_domain, "CustomOriginConfig": {"HTTPPort":80,"HTTPSPort":443,
-                    "OriginProtocolPolicy":"https-only","OriginSslProtocols":{"Quantity":1,"Items":["TLSv1.2"]},"OriginReadTimeout":60}}]
+                   {"Id": "api", "DomainName": api_domain, "CustomOriginConfig": origin_config},
+                   {"Id":"stream","DomainName":stream_domain,"OriginPath":"/live","CustomOriginConfig":origin_config}]
         read = {"Quantity": 2, "Items": ["GET", "HEAD"]}
         common = {"ViewerProtocolPolicy": "redirect-to-https", "TrustedSigners": {"Enabled": False, "Quantity": 0},
                   "Compress": True}
@@ -450,10 +453,11 @@ class Deployment:
                "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac"}
         # AllViewerExceptHostHeader forwards the app token and JSON content type.
         spec = {"CallerReference": self.bucket, "DefaultRootObject": "index.html", "Enabled": True,
-                "Origins": {"Quantity": 2, "Items": origins}, "ViewerCertificate": {"CloudFrontDefaultCertificate": True},
+                "Origins": {"Quantity": len(origins), "Items": origins}, "ViewerCertificate": {"CloudFrontDefaultCertificate": True},
                 "DefaultCacheBehavior": {**common, "TargetOriginId": "site", "AllowedMethods": {**read, "CachedMethods": read},
                 "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6"},
-                "CacheBehaviors": {"Quantity": 1, "Items": [api]}, "PriceClass": "PriceClass_100"}
+                "CacheBehaviors": {"Quantity": 2, "Items": [
+                    {**api,"PathPattern":"/api/job-stream","TargetOriginId":"stream","Compress":False},api]}, "PriceClass": "PriceClass_100"}
         label = self.bucket + " "
         dist = next((d for d in cf_items("list_distributions", "DistributionList") if d["Comment"].startswith(label)), None)
         aliases = dist.get("Aliases", {}).get("Items", []) if dist else []

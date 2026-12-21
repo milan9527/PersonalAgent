@@ -142,8 +142,10 @@ class Api(JsonHandler):
     def do_POST(self):
         if os.getenv("DB_HOST"):
             try:
+                if self.path=="/live/api/job-stream":
+                    self.path="/api/job-stream"
                 if self.channel_callback():return
-                if self.path not in ("/api/login","/api/logout","/api/users","/api/store","/api/calendar","/api/mail","/api/job","/api/channel-drafts","/api/conversations","/api/channels","/api/briefs","/api/goals","/api/activity","/api/routines","/api/assistant","/api/personal"):
+                if self.path not in ("/api/login","/api/logout","/api/users","/api/store","/api/calendar","/api/mail","/api/job","/api/job-stream","/api/channel-drafts","/api/conversations","/api/channels","/api/briefs","/api/goals","/api/activity","/api/routines","/api/assistant","/api/personal"):
                     return self.send_json(404,{})
                 return self.account_request()
             except UniqueViolation: return self.send_json(409,{"error":"该记录已存在。"})
@@ -191,6 +193,49 @@ class Api(JsonHandler):
             self.wfile.write(json.dumps(result, ensure_ascii=False).encode())
 
 
+    def stream_job(self, job_id):
+        with users.connect() as db:
+            db.autocommit = True
+            account = users.actor(db,self.headers)
+            if not account:
+                return self.send_json(401, {"error":"请先登录。"})
+
+            def snapshot():
+                return db.execute("""SELECT status,result,created::text FROM assistant_jobs
+                                     WHERE id=%s AND actor=%s""",(job_id,account["id"])).fetchone()
+
+            last = snapshot()
+            if not last:
+                return self.send_json(404, {"error":"任务不存在。"})
+            self.send_response(200)
+            self.send_header("Content-Type","text/event-stream")
+            self.send_header("Cache-Control","no-store, no-transform")
+            self.end_headers()
+            deadline = time.monotonic() + 90
+            heartbeat = 0
+            previous = None
+            try:
+                while last:
+                    now = time.monotonic()
+                    if last != previous:
+                        self.wfile.write(("data: " + json.dumps(last, ensure_ascii=False) + "\n\n").encode())
+                        self.wfile.flush()
+                        heartbeat = now + 10
+                        previous = last
+                    elif now >= heartbeat:
+                        self.wfile.write(b": heartbeat\n\n")
+                        self.wfile.flush()
+                        heartbeat = now + 10
+                    if last["status"] in ("done","failed") or now >= deadline:
+                        return
+                    time.sleep(0.25)
+                    last = snapshot()
+            except OSError:
+                # A disconnected viewer can resume the same job using its ID.
+                pass
+            except Exception as exc:
+                logging.warning("Job stream interrupted: %s", type(exc).__name__)
+
     def account_request(self):
         if self.headers.get("X-Personal-Request") != "1":
             return self.send_json(403, {"error":"请从助理页面操作。"})
@@ -200,6 +245,8 @@ class Api(JsonHandler):
             token=users.login(body.get("username"),body.get("password"))
             if not token: return self.send_json(401,{"error":"账号或密码无效，或尝试次数过多。"})
             return self.send_json(200,{"ok":True},{"Set-Cookie":f"{users.COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800"})
+        if path=="/api/job-stream":
+            return self.stream_job(uuid.UUID(body["id"]))
         with users.connect() as db:
             account=users.actor(db,self.headers)
             if not account: return self.send_json(401,{"error":"请先登录。"})

@@ -1,4 +1,8 @@
 """Application-owned persistence resources in the selected VPC."""
+import hashlib
+import json
+
+
 def prepare(d):
     from aws import lookup, wait_state
     rds, efs = d.client("rds"), d.client("efs")
@@ -59,7 +63,41 @@ def gateway(d, alb):
         api.create_route(ApiId=aid,RouteKey="ANY /api/{proxy+}",Target="integrations/"+integration["IntegrationId"])
     if not any(s["StageName"]=="$default" for s in list_all(api.get_stages,ApiId=aid)):
         api.create_stage(ApiId=aid,StageName="$default",AutoDeploy=True)
-    return item["ApiEndpoint"].removeprefix("https://")
+    return item["ApiEndpoint"].removeprefix("https://"), lid
+
+
+def stream_gateway(d, alb, link_id):
+    """Regional REST API for the job event stream through the existing VPC link."""
+    from aws import lookup
+    gw = d.client("apigateway")
+    name = d.name + "-stream"
+    api = next((item for page in gw.get_paginator("get_rest_apis").paginate()
+                for item in page["items"] if item["name"] == name), None)
+    if not api:
+        api = gw.create_rest_api(name=name, endpointConfiguration={"types":["REGIONAL"]},
+                                 tags={"Application":d.name})
+    aid = api["id"]
+    resources = {row["path"]:row["id"] for row in gw.get_resources(restApiId=aid)["items"]}
+    parent = resources["/"]
+    for part, path in (("api","/api"), ("job-stream","/api/job-stream")):
+        parent = resources.get(path) or gw.create_resource(restApiId=aid,parentId=parent,pathPart=part)["id"]
+    method = {"restApiId":aid,"resourceId":parent,"httpMethod":"POST"}
+    current = lookup(gw.get_method, ["NotFoundException"], **method)
+    if not current:
+        gw.put_method(**method, authorizationType="NONE")
+    config = {"type":"HTTP_PROXY","integrationHttpMethod":"POST","connectionType":"VPC_LINK",
+              "connectionId":link_id,"uri":"http://"+alb["DNSName"]+"/api/job-stream",
+              "integrationTarget":alb["LoadBalancerArn"],"responseTransferMode":"STREAM","timeoutInMillis":120000}
+    deployed = lookup(gw.get_stage, ["NotFoundException"],restApiId=aid,stageName="live")
+    existing = (current or {}).get("methodIntegration",{})
+    change = any(existing.get("httpMethod" if k=="integrationHttpMethod" else k) != v for k,v in config.items())
+    if change:
+        gw.put_integration(**method, **config)
+    fingerprint = hashlib.sha256(json.dumps(config,sort_keys=True).encode()).hexdigest()[:16]
+    active = gw.get_deployment(restApiId=aid,deploymentId=deployed["deploymentId"]) if deployed else {}
+    if active.get("description") != fingerprint:
+        gw.create_deployment(restApiId=aid,stageName="live",description=fingerprint)
+    return f"{aid}.execute-api.{d.region}.amazonaws.com"
 
 
 def ensure_memory(d):

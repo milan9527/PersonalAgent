@@ -54,6 +54,14 @@ export function capabilityCatalog() {
 }
 
 export function apply(ctx) {
+  const stream = process.env.PERSONAL_REPLY_STREAM;
+  if (stream) ctx.on('agent/assistant-stream', ({frame}) => {
+    if (frame.type === 'chunk' && frame.chunk.type === 'text-delta' && frame.chunk.text) {
+      appendFileSync(stream,JSON.stringify({attempt:frame.attemptId,text:frame.chunk.text})+'\n');
+    } else if (frame.type === 'end' && frame.outcome.eventType !== 'assistant/message') {
+      appendFileSync(stream,JSON.stringify({attempt:frame.attemptId,reset:true})+'\n');
+    }
+  });
   configure(ctx, process.env.PERSONAL_ASSISTANT_TURN, process.env.PERSONAL_DOCUMENT_DIR, process.env.ENABLE_BROWSER === '1');
 }
 

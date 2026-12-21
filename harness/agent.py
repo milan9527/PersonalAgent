@@ -155,6 +155,29 @@ def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memo
     return result
 
 
+def stream_reply(path, done, progress):
+    attempt, text = None, ""
+    with path.open("rb") as stream:
+        while True:
+            final = done.is_set()
+            previous = text
+            position = stream.tell()
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    stream.seek(position)
+                    break
+                position += len(line)
+                frame = json.loads(line)
+                if frame["attempt"] != attempt or frame.get("reset"):
+                    attempt, text = frame["attempt"], ""
+                text = (text + frame.get("text", ""))[:65536]
+            if text != previous:
+                progress("answering", preview=text)
+            if final:
+                return
+            done.wait(0.20)
+
+
 def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memories=(), inbox=(),
                  runtime_id="", project_info="", progress=None, child=None, child_state=None,
                  team=None, delegated=(), deadline=None, attachment_id=None, model=None):
@@ -258,11 +281,15 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
         patch = restricted_plugins() + [{"insert":plugins}]
         config = turn / "calendar.patch.yml"
         config.write_text(json.dumps(patch), encoding="utf8")
+        reply_stream = turn / "reply.jsonl"
+        if progress and child is None:
+            reply_stream.touch()
         with skill_routing.model_route(scope) as model_url, DeepSeekHarness(
             profile="sdk-minimal", model=model, api_key=api_key, base_url=model_url, cwd=str(workspace), dsh_home=str(state / "dsh"),
             patches=(str(config),), request_timeout_seconds=180, max_tokens=8192,
             env={**telemetry.trace_headers(), "OTEL_SDK_DISABLED":"true", "DSH_SYSTEM_PROMPT": instructions, "KNOWLEDGE_GATEWAY_URL":os.getenv("KNOWLEDGE_GATEWAY_URL",""), "PERSONAL_RUNTIME_ID":runtime_id,"PERSONAL_CONVERSATION_ID":session_id, "PERSONAL_ACTOR_ID":actor or "", "PERSONAL_ASSISTANT_HOME":str(state if child else STATE), "MEMORY_ID":os.getenv("MEMORY_ID",""), "PERSONAL_APP_ROOT":str(ROOT), "PERSONAL_ASSISTANT_TURN": directory, "PERSONAL_DOCUMENT_DIR": str(doc_dir) if doc_dir else "",
-                 "PERSONAL_DELEGATE_URL": team.endpoint if team else "", "PERSONAL_DELEGATE_TOKEN":team.token if team else ""},
+                 "PERSONAL_DELEGATE_URL": team.endpoint if team else "", "PERSONAL_DELEGATE_TOKEN":team.token if team else "",
+                 "PERSONAL_REPLY_STREAM": str(reply_stream) if reply_stream.exists() else ""},
         ) as harness:
             # A first turn can persist history before returning an error to ECS.
             # Only create a session when the SDK explicitly reports it missing.
@@ -293,6 +320,11 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
                 if turn_seconds <= 0: raise TimeoutError("本轮执行超时。")
             timer = threading.Timer(turn_seconds, timeout)
             timer.start()
+            stream_done = threading.Event()
+            streamer = None
+            if reply_stream.exists():
+                streamer = threading.Thread(target=stream_reply, args=(reply_stream, stream_done, progress), daemon=True)
+                streamer.start()
             try:
                 local_now = datetime.now(ZoneInfo(zone)).isoformat(timespec="minutes")
                 context = json.dumps([{**r,"text":r["text"][:2500]} for r in memories], ensure_ascii=False)
@@ -303,6 +335,9 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
                     raise TurnTimeout("本轮执行超时，可以在当前会话中继续。") from exc
                 raise
             finally:
+                stream_done.set()
+                if streamer:
+                    streamer.join()
                 timer.cancel()
                 timer.join()
                 telemetry.record_tools(turn / "tool-spans.jsonl")
