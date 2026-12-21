@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -18,9 +19,23 @@ BASIC = {
 }
 
 
-def config(folder):
-    path = folder/"extensions.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+def config(folder, filename="extensions.json"):
+    path = folder / filename
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        # A warm EFS client can cache a missing filename after another VM creates it.
+        # Publish a complete empty object on first use and never replace another writer's file.
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder) as seed:
+            seed.write(b"{}")
+            seed.flush()
+            os.fsync(seed.fileno())
+            try:
+                os.link(seed.name, path)
+            except FileExistsError:
+                pass
+        return json.loads(path.read_text())
 
 
 def entry(name, changes):

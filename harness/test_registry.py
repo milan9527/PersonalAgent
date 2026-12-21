@@ -12,6 +12,20 @@ from harness.runtime import Runtime
 
 
 class Registry(unittest.TestCase):
+    def test_first_read_materializes_settings_and_preserves_a_concurrent_first_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/"account"
+            self.assertEqual(registry.config(folder),{})
+            self.assertEqual(json.loads((folder/"extensions.json").read_text()),{})
+            self.assertEqual(subagents.profiles(folder),{})
+            self.assertEqual(json.loads((folder/"agents.json").read_text()),{})
+            saved = {"web_fetch":{"installed":True,"enabled":False}}
+            (folder/"extensions.json").write_text(json.dumps(saved))
+            # Simulate a client's initial negative lookup after another client published settings.
+            with patch.object(Path,"read_text",side_effect=[FileNotFoundError(),json.dumps(saved)]):
+                self.assertEqual(registry.config(folder),saved)
+            self.assertEqual(json.loads((folder/"extensions.json").read_text()),saved)
+
     def test_existing_choices_override_basic_defaults_without_rewriting_preferences(self):
         expected = {"web_fetch","list_documents", "search_documents", "read_document", "save_document",
                     "create_office_file", "create_artifact", "recall_memories", "save_memory",

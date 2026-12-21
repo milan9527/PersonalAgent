@@ -25,8 +25,7 @@ READ_TOOLS = set(registry.CORE) | {
 
 
 def profiles(folder):
-    path = folder / "agents.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+    return registry.config(folder, "agents.json")
 
 
 def choices(values, allowed, limit):
