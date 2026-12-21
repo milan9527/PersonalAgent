@@ -8,7 +8,7 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 
 - **客户端**采用 Vite 和 JavaScript。Android 通过 WebView 打开同一工作区，支持从系统分享菜单发送文字和链接，以及选择和保存文件。登录页和侧栏可检查客户端更新。[网页代码](frontend/) · [共用模块](shared/)
 - **后端**采用 Python，在 ECS Fargate 上处理登录、任务队列、邮件和消息回调。客户端刷新后可以继续查看任务进度和结果。[后端代码](backend/)
-- **助理**在 AgentCore Runtime 内运行 DeepSeek Harness，由 Harness 恢复会话并调度工具，默认调用 Amazon Bedrock 上的 GPT-6.2 Astra。OpenTelemetry 将模型和工具调用追踪发送到 CloudWatch。[助理代码](harness/)
+- **助理**在 AgentCore Runtime 内运行 DeepSeek Harness，由 Harness 恢复会话并调度工具，默认调用 Amazon Bedrock 上的 GPT-6.2 Sol。OpenTelemetry 将模型和工具调用追踪发送到 CloudWatch。[助理代码](harness/)
 
 在仓库根目录运行 `npm ci` 安装前端依赖。`npm run dev` 启动开发服务器，`npm test` 运行前端测试，`npm run build` 生成 `dist/index.html`。
 
@@ -20,9 +20,9 @@ CloudFront 通过 OAC 读取私有 S3 中的前端资源。API 请求经 API Gat
 
 ## 功能
 
-- 新建或继续**对话**，查看执行进度。助理自动从对话中提取偏好、事实和情节，用户可以查看、更正或删除这些记忆。
+- 新建、继续或删除**历史会话**，查看执行进度。在会话顶部可切换当前区域的 Bedrock 对话模型，已有上下文会随会话继续。助理自动从对话中提取偏好、事实和情节，用户可以查看、更正或删除这些记忆。
 - 在**项目空间**保存固定指令和参考资料，检索 PDF 和 Office 文档，生成 Word、Excel 和 PowerPoint 文件。
-- 用 AgentCore Web Search 搜索，使用 Code Interpreter 读取公开网页、核对文档并执行计算。需要渲染时可用 Browser 补读同一网址，也可以点名使用浏览器。通过 AgentCore Gateway 检索 Bedrock 共享知识库。可按账号安装、编辑或卸载 A 股行情、AWS MCP 等工具与技能。主助手和子 Agent 优先调用与任务匹配且已启用的技能。例如，A 股财报走 a-stock-data 的数据接口，AWS Context 用法先查 aws-context 技能指南。技能覆盖不足时，再用搜索或浏览器补查。
+- 用 AgentCore Web Search 搜索，使用 DeepSeek Harness 内置 Web Fetch 直接读取公开网页和文档，需要计算或运行程序时调用 Code Interpreter。需要渲染时可用 Browser 补读同一网址，也可以点名使用浏览器。通过 AgentCore Gateway 检索 Bedrock 共享知识库。可按账号安装、编辑或卸载 A 股行情、AWS MCP 等工具与技能。主助手和子 Agent 优先调用与任务匹配且已启用的技能。例如，A 股财报走 a-stock-data 的数据接口，AWS Context 用法先查 aws-context 技能指南。技能覆盖不足时，再用搜索或浏览器补查。
 - 安排日程和后台任务，通过每日晨报跟进邮件与目标。支持网易 163、QQ、Hotmail、Outlook 等邮箱，也可通过微信服务号、企业微信或飞书与助理私聊。
 
 在「我的 Agent」写一句话、选择已有文档或上传文档，即可生成子 Agent 的名字和职责。工具、技能和运行时可读文件按需勾选。主助理会按职责自动委派。要点名时，在对话框输入 `@`，按名称筛选并选择当前账号的子 Agent。主助理和子 Agent 在同一 AgentCore Runtime 调用中执行。每个子任务从空白 Harness 会话开始，接收本轮问题和获准的资料。对话中可查看各子任务的进度、答复和来源。

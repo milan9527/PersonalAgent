@@ -14,7 +14,7 @@ const textField = description => ({ type: 'string', description });
 
 function browserMode(question) {
   if (/(?:不要|不用|禁止|无需|别).{0,8}(?:浏览器|browser)|(?:without|avoid|do not use|don't use) (?:the |a )?browser/i.test(question)) return 'off';
-  if (/(?:用|使用|通过|调用|打开)\s*(?:AgentCore\s*)?(?:浏览器|browser)|(?:用|需要|必须).{0,8}(?:JS|JavaScript)\s*渲染|(?:use|using|with|in) (?:a |the |agentcore )?browser|(?:不要|禁止|不用).{0,6}(?:解释器|代码|python)|without (?:code|python)/i.test(question)) return 'direct';
+  if (/(?:用|使用|通过|调用|打开)\s*(?:AgentCore\s*)?(?:浏览器|browser)|(?:用|需要|必须).{0,8}(?:JS|JavaScript)\s*渲染|(?:use|using|with|in) (?:a |the |agentcore )?browser/i.test(question)) return 'direct';
   return 'static';
 }
 
@@ -209,23 +209,40 @@ function configure(ctx, dir, docs, browser) {
     const visited = new Set();
     const attemptedPages = [];
     const mode = browserMode(profile?.webRequest || '');
-    const online = !dir || Boolean(process.env.CODE_INTERPRETER_ID);
-    const codeFirst = profile && online && Object.hasOwn(profile.tools,'code_interpreter') && mode === 'static';
-    const codeParams = {code:textField('要在沙箱中运行的代码，最多 16000 字符'),language:{type:'string',enum:['python','javascript','typescript']}};
-    if (online) codeParams.url = textField('要读取的公开 HTTPS 网页，返回正文和链接。url 和 code 二选一。');
-    tool('code_interpreter', online ? '读取公开网页或运行代码。普通网页、官方文档、搜索结果和之前引用的网址用 url；计算或执行程序用 code。' : '在 AgentCore 沙箱中运行计算和分析代码。',
-      codeParams, online ? [] : ['code'], async args => {
-        if (!Object.hasOwn(args,'url')) return callExtension('code_interpreter',args);
-        if (Object.hasOwn(args,'code')) throw new Error('请分别调用网页读取和程序执行。');
-        const page = await callExtension('code_interpreter',args);
-        if (page.status !== 'invalid' && page.status !== 'restricted') {
-          for (const address of [args.url,page.url]) {
-            if (address && !attemptedPages.includes(address)) attemptedPages.push(address);
+    const canFetch = !dir || Boolean(profile?.tools.web_fetch);
+    const fetchFirst = profile && canFetch && mode === 'static';
+    const fetchDescription = '直接读取公开 HTTPS 网页正文、官方文档或文本接口，可用于阅读搜索结果和此前引用的来源。';
+    if (canFetch) {
+      if (!dir) tool('web_fetch',fetchDescription,{url:textField('公开 HTTPS 网址')},['url'],()=>{});
+      else {
+        activeTools.push({name:'web_fetch',description:fetchDescription,origin:'harness',basic:'网页读取'});
+        ctx.web.registerFetchProvider({
+          id:'public-https', title:'公开网页', available:()=>true,
+          async fetch({url},signal) {
+            const start = Date.now();
+            let receipt = {status:'unavailable'};
+            try {
+              const {stdout} = await runFile('python',['-m','harness.web','--fetch',url],
+                {cwd:process.env.PERSONAL_APP_ROOT,signal,timeout:22000,maxBuffer:900000});
+              const page = JSON.parse(stdout);
+              receipt = {status:page.status, url:page.url, title:page.title || page.url};
+              if (page.status !== 'invalid' && page.status !== 'restricted') {
+                for (const address of [url,page.url]) if (address && !attemptedPages.includes(address)) attemptedPages.push(address);
+              }
+              if (!page.body) throw new Error(page.message || '网页读取失败。');
+              if (page.status === 'ok') visited.add(page.url);
+              return {url:page.url,statusCode:page.statusCode,body:page.body,truncated:page.truncated};
+            } finally {
+              appendFileSync(join(dir,'receipts.jsonl'),JSON.stringify({tool:'web_fetch',result:receipt})+'\n');
+              appendFileSync(join(dir,'tool-spans.jsonl'),JSON.stringify({name:'web_fetch',start,end:Date.now(),outcome:receipt.status})+'\n');
+            }
           }
-        }
-        if (page.status === 'ok') visited.add(page.url);
-        return page;
-      });
+        });
+      }
+    }
+    registerExtension('code_interpreter','运行 Python、JavaScript 或 TypeScript，进行计算、程序执行和数据分析。',{
+      code:textField('要运行的代码'),language:{type:'string',enum:['python','javascript','typescript']}
+    },['code']);
     for (const {name,description,parameters} of awsTools)
       registerExtension(name,description,parameters.properties,parameters.required);
     if (browser) {
@@ -236,13 +253,13 @@ function configure(ctx, dir, docs, browser) {
         return page;
       };
       const address = textField('HTTPS 地址');
-      if (codeFirst) address.enum = attemptedPages;
+      if (fetchFirst) address.enum = attemptedPages;
       // Harness dispatch accepts only the exact definition offered to this model step.
       const afterStaticRead = definition => attemptedPages.length ? definition : undefined;
       if (mode !== 'off') tool('read_webpage','使用 AgentCore Browser 渲染公开网页，适用于指定浏览器或静态正文不足的页面。',{url:address},['url'],({url})=>{
-        if (codeFirst && !attemptedPages.includes(url)) throw new Error('请先用 code_interpreter 的 url 参数读取该网址。');
+        if (fetchFirst && !attemptedPages.includes(url)) throw new Error('请先用 web_fetch 读取该网址。');
         return readPage(url);
-      }, undefined, codeFirst ? afterStaticRead : undefined);
+      }, undefined, fetchFirst ? afterStaticRead : undefined);
       tool('suggest_merchant','整理购物或预订选项，在网页中交给用户前往商户办理。需先打开并核对商户页面。',
         {title:textField('商户及商品或预订项目'),url:textField('本轮已读取的商家 HTTPS 最终地址'),details:textField('根据页面提供时间、价格、币种或其他待商户确认的信息')},
         ['title','url','details'],({title,url,details})=>{

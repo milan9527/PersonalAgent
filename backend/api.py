@@ -314,7 +314,8 @@ class Api(JsonHandler):
                 db.commit()
                 return self.send_json(409 if "error" in result else 200,result)
             if path=="/api/conversations":
-                result=conversations.handle(db,actor,body)
+                try: result=conversations.handle(db,actor,body)
+                except ValueError as exc: return self.send_json(400,{"error":str(exc)})
                 db.commit()
                 return self.send_json(200,result)
             if path=="/api/channels":
@@ -362,7 +363,8 @@ class Api(JsonHandler):
                 payload={"actor":actor,"prompt":body["prompt"],"timeZone":body.get("timeZone","UTC"),"sessionId":prior,
                          "agenda":users.entries(db,actor,"events")}
                 if body.get("attachmentId"):payload["attachmentId"]=str(uuid.UUID(body["attachmentId"]))
-                project=db.execute("SELECT project_id::text AS id FROM conversations WHERE id=%s AND actor=%s",(sid,actor)).fetchone()
+                project=db.execute("SELECT project_id::text AS id, model_id FROM conversations WHERE id=%s AND actor=%s",(sid,actor)).fetchone()
+                if project and project["model_id"]:payload["modelId"]=project["model_id"]
                 if project and project["id"]:payload["projectId"]=project["id"]
             elif path=="/api/personal":
                 if body["action"] not in {"agents.list","agents.mentions","agents.generate","agents.save","agents.delete","memory.list","memory.save","memory.update","memory.delete","files.list","files.read","files.upload","files.delete","files.begin","files.part","files.finish","files.chunk","files.search","extensions.list","extensions.detail","extensions.change","projects.list","projects.get","projects.source","projects.create","projects.edit","projects.restore"}:raise ValueError()
@@ -410,7 +412,9 @@ def jobs():
             with users.connect() as db:
                 if time.monotonic()>=next_cleanup:
                     db.execute("""DELETE FROM assistant_jobs WHERE payload ? 'action' AND status IN ('failed','done')
-                                  AND started<now()-interval '15 minutes'""")
+                                  AND (payload->>'action'!='conversation.purge' OR status='done') AND started<now()-interval '15 minutes'""")
+                    db.execute("""UPDATE assistant_jobs SET status='queued' WHERE status='failed'
+                                  AND payload->>'action'='conversation.purge' AND started<now()-interval '1 minute'""")
                     next_cleanup=time.monotonic()+60
                 db.execute("""UPDATE assistant_jobs SET status='failed',result='{"error":"任务中断，请重试。"}'::jsonb
                               WHERE status='running' AND coalesce(to_timestamp((result->'progress'->>'updated')::double precision),started)
@@ -431,6 +435,11 @@ def jobs():
                                 payload["background"]=True
                             if payload.get("channel") and not db.execute("SELECT 1 FROM channel_links WHERE actor=%s AND sid=%s AND channel=%s",(actor,row["sid"],payload["channel"])).fetchone():
                                 raise ValueError("消息渠道已断开")
+                            if payload.get("channel") and "modelId" not in payload:
+                                thread = db.execute("SELECT model_id FROM conversations WHERE id=%s AND actor=%s",
+                                                    (row["sid"],actor)).fetchone()
+                                if thread and thread["model_id"]:
+                                    payload["modelId"] = thread["model_id"]
                             prior=db.execute("""SELECT 1 FROM activity WHERE actor=%s AND data->>'sessionId'=%s AND data ? 'reply'
                                                 UNION ALL SELECT 1 FROM assistant_jobs WHERE actor=%s AND sid=%s AND status='done' AND payload ? 'prompt' LIMIT 1""",
                                              (actor,str(row["sid"]),actor,row["sid"])).fetchone()

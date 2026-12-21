@@ -119,6 +119,8 @@ class TurnSkills:
     pending: list[str] | None = None
     uses_history: bool = False
     delegated: set[str] = field(default_factory=set)
+    model: str | None = None
+    model_error: str = ""
 
     def restrict(self, config, messages, model):
         if not messages or messages[-1]["role"] != "user":

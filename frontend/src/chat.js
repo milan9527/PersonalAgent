@@ -5,7 +5,7 @@ import {assistantReply,merchantLinks,uploadDocument,openDocument} from './docume
 
 const $ = selector => document.querySelector(selector);
 const sources = {web:'网页',routine:'后台任务',goal:'目标',wechat:'微信服务号',wecom:'企业微信',feishu:'飞书'};
-const tools = {delegate_agents:'委派子 Agent',search_knowledge_base:'AgentCore Knowledge Base',create_office_file:'生成 Office 文件',save_memory:'保存长期记忆',recall_memories:'查找长期记忆',update_memory:'更正长期记忆',forget_memory:'删除长期记忆',search_documents:'搜索文件正文',aws_agentic:'AWS Agentic',create_artifact:'制作作品',suggest_merchant:'核对商户选项',list_agenda:'查看日程',find_free_slots:'查找空档',propose_event:'拟定日程',save_document:'保存文件',read_document:'阅读文件',list_documents:'查找文件',draft_email:'拟定邮件',draft_channel_message:'拟定应用消息',list_inbox:'读取邮件',read_webpage:'AgentCore Browser',search_web:'网页搜索',code_interpreter:'AgentCore Code Interpreter',list_capabilities:'查看工具与技能',read_skill:'阅读技能',skill_a_stock_data:'A 股行情技能 · a-stock-data',a_stock_quote:'查询 A 股行情',a_stock_kline:'查询 K 线'};
+const tools = {delegate_agents:'委派子 Agent',search_knowledge_base:'AgentCore Knowledge Base',create_office_file:'生成 Office 文件',save_memory:'保存长期记忆',recall_memories:'查找长期记忆',update_memory:'更正长期记忆',forget_memory:'删除长期记忆',search_documents:'搜索文件正文',aws_agentic:'AWS Agentic',create_artifact:'制作作品',suggest_merchant:'核对商户选项',list_agenda:'查看日程',find_free_slots:'查找空档',propose_event:'拟定日程',save_document:'保存文件',read_document:'阅读文件',list_documents:'查找文件',draft_email:'拟定邮件',draft_channel_message:'拟定应用消息',list_inbox:'读取邮件',web_fetch:'Web Fetch · 读取网页',read_webpage:'AgentCore Browser',search_web:'网页搜索',code_interpreter:'AgentCore Code Interpreter',list_capabilities:'查看工具与技能',read_skill:'阅读技能',skill_a_stock_data:'A 股行情技能 · a-stock-data',a_stock_quote:'查询 A 股行情',a_stock_kline:'查询 K 线'};
 function element(tag,text,cls){
   const el=document.createElement(tag);
   el.textContent=text;
@@ -35,11 +35,41 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
   const request=(op,data={})=>api('conversations',{op,...data});
   let sid=null,transcriptVersion=0,indexVersion=0,older=null,more=null,refreshTimer,searchTimer;
   let historyLoading=false,remotePending=false,creating=false,composing=false,lastReply='';
+  const modelSelect=$('#chat-model');
+  let defaultModel='',activeModel='',changingModel=false;
+  const modelNames=new Map();
+  async function loadModels(){
+    if(!user)return;
+    try {
+      const data=await request('models');
+      if(!data.items.length)return;
+      defaultModel=data.default;
+      const groups=new Map();
+      for(const m of data.items){
+        if(!groups.has(m.provider)){
+          const group=document.createElement('optgroup');group.label=m.provider;groups.set(m.provider,group);modelSelect.append(group);
+        }
+        modelNames.set(m.id,m.name);
+        groups.get(m.provider).append(new Option(m.name+(m.id===defaultModel?'（默认）':''),m.id));
+      }
+      modelSelect.value=activeModel||defaultModel;modelSelect.parentElement.hidden=false;
+    } catch(error){status.textContent='模型列表暂时无法加载。'+error.message;}
+  }
+  modelSelect.onchange=async()=>{
+    const value=modelSelect.value,id=sid,previous=activeModel;
+    changingModel=true;setControls();
+    try{
+      if(id)await request('model',{id,modelId:value});
+      if(id===sid)activeModel=value;
+    }catch(error){if(id===sid){modelSelect.value=previous||defaultModel;status.textContent=error.message;}}
+    finally{changingModel=false;setControls();}
+  };
   const sending=new Map(),titles=new Map(),unsent=new Map(),attachments=new Map();
   const initialId=sessionStorage.getItem(sessionKey)||(user&&localStorage.getItem(sessionKey));
   const mentions = user ? initMentions(input, api) : null;
   function setControls(){
-    const blocked=creating||composing||historyLoading||remotePending||sending.has(sid);
+    const blocked=changingModel||creating||composing||historyLoading||remotePending||sending.has(sid);
+    modelSelect.disabled=blocked;
     if(blocked)mentions?.close();
     input.readOnly=blocked;$('#send-chat').disabled=blocked;newChat.disabled=creating||(!user&&sending.size>0);
     $('#choose-attachment').disabled=blocked;
@@ -63,7 +93,15 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
       try{await request('rename',{id:row.id,title});titles.set(row.id,title);await loadIndex();}
       catch(error){$('#thread-status').textContent=error.message;}
     },'link thread-rename');rename.setAttribute('aria-label','重命名会话');
-    wrap.append(btn,rename);return wrap;
+    const remove=action('删除',async()=>{
+      if(!window.confirm('删除「'+titles.get(row.id)+'」及其聊天记录？个人文件和长期记忆会保留。'))return;
+      try{
+        await request('delete',{id:row.id});
+        if(sid===row.id){await select(null);input.value='';}
+        unsent.delete(row.id);attachments.delete(row.id);titles.delete(row.id);await loadIndex();
+      }catch(error){$('#thread-status').textContent=error.message;}
+    },'link thread-delete');remove.setAttribute('aria-label','删除会话 '+row.title);
+    wrap.append(btn,rename,remove);return wrap;
   }
   async function loadIndex(append=false){
     if(!user)return [];
@@ -98,6 +136,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
       return item;
     }
     const answer=element('div','','answer');answer.append(assistantReply(result));
+    if(result.model)answer.append(element('small','模型 · '+(modelNames.get(result.model)||result.model)));
     if(result.tools?.length){
       const counts=new Map();
       for(const name of result.tools)counts.set(name,(counts.get(name)||0)+1);
@@ -143,6 +182,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     try{
       const page=await request('messages',{id,before:append?older:null});
       if(version!==transcriptVersion||id!==sid)return;
+      if(!append&&!changingModel){activeModel=page.modelId||defaultModel;modelSelect.value=activeModel;}
       if(status.textContent==='会话连接中断，正在重新加载记录…')status.textContent='';
       const followBottom=!output.childElementCount||output.scrollHeight-output.scrollTop-output.clientHeight<50;
       const items=page.items.slice().reverse(),fragment=document.createDocumentFragment();
@@ -162,6 +202,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
       if(remotePending&&!sending.has(id))refreshTimer=setTimeout(()=>readThread(),2000);
     }catch(error){
       if(version===transcriptVersion){
+        if(error.message.includes("会话不存在")){await select(null);await loadIndex();return;}
         status.textContent=error.message;
         if(!append&&!sending.has(id)&&(remotePending||error instanceof TypeError||error.name==='AbortError'||error.status>=500)){
           status.textContent='会话连接中断，正在重新加载记录…';refreshTimer=setTimeout(()=>readThread(),3000);
@@ -177,7 +218,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     remotePending=false;historyLoading=Boolean(user&&id);lastReply='';speak.hidden=true;
     window.speechSynthesis?.cancel();status.textContent='';output.replaceChildren();$('#older-turns').hidden=true;
     if(id){sessionStorage.setItem(sessionKey,id);if(user)localStorage.setItem(sessionKey,id);}
-    else sessionStorage.removeItem(sessionKey);
+    else {sessionStorage.removeItem(sessionKey);if(user)localStorage.removeItem(sessionKey);activeModel=defaultModel;modelSelect.value=activeModel;}
     showAttachment();selectTitle();setControls();await readThread();
   }
   async function newSession(){
@@ -259,7 +300,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     if(prompt.length>12000){status.textContent='消息含附件引用超过 12000 字，请缩短正文。';return;}
     if(user&&!sid){
       creating=true;setControls();
-      try{const row=await request('create');titles.set(row.id,row.title);await select(row.id);}
+      try{const row=await request('create',activeModel?{modelId:activeModel}:{});titles.set(row.id,row.title);await select(row.id);}
       catch(error){status.textContent=error.message;return;}
       finally{creating=false;setControls();}
     }
@@ -297,7 +338,7 @@ export async function initChat({user,api,navigate,addProposals,agenda}){
     }
   };
   historyLoading=Boolean(user);setControls();
-  const rows=user?await loadIndex():[];
+  const [rows]=await Promise.all([user?loadIndex():[],loadModels()]);
   await select(initialId||rows[0]?.id||null);
   if(user)acceptSharedText(async text=>{
     navigate('chat');

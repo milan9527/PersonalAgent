@@ -15,7 +15,7 @@ from botocore.exceptions import ClientError
 from storage import prepare, gateway
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_BEDROCK_MODEL = "us.openai.gpt-6.2-astra"
+DEFAULT_BEDROCK_MODEL = "us.openai.gpt-6.2-sol"
 
 
 def lookup(call, missing, **kwargs):
@@ -235,7 +235,7 @@ class Deployment:
         gateway_network(self,storage)
         role_rules.extend([
             statement(["bedrock-agentcore:InvokeGateway"], storage["knowledge_arn"]),
-            statement(["bedrock-agentcore:CreateEvent","bedrock-agentcore:RetrieveMemoryRecords","bedrock-agentcore:ListMemoryRecords",
+            statement(["bedrock-agentcore:CreateEvent","bedrock-agentcore:ListEvents","bedrock-agentcore:DeleteEvent","bedrock-agentcore:RetrieveMemoryRecords","bedrock-agentcore:ListMemoryRecords",
                        "bedrock-agentcore:BatchCreateMemoryRecords","bedrock-agentcore:BatchUpdateMemoryRecords","bedrock-agentcore:GetMemoryRecord","bedrock-agentcore:DeleteMemoryRecord"],
                       [agent_arn + ":memory/" + storage["memory"],agent_arn + ":memory/" + storage["memory"] + "/*"]),
             statement(["bedrock-agentcore:StartCodeInterpreterSession","bedrock-agentcore:InvokeCodeInterpreter","bedrock-agentcore:StopCodeInterpreterSession"],
@@ -253,9 +253,11 @@ class Deployment:
                        "ec2:DescribeSubnets","ec2:DescribeSecurityGroups","ec2:DescribeVpcs","ec2:CreateNetworkInterfacePermission"],"*")
         ])
         if not provider:
-            profile = self.client("bedrock").get_inference_profile(inferenceProfileIdentifier=self.args.bedrock_model)
-            role_rules.append(statement(["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
-                              [profile["inferenceProfileArn"], *[m["modelArn"] for m in profile["models"]]]))
+            role_rules.extend([
+                statement(["bedrock:ListFoundationModels","bedrock:ListInferenceProfiles"],"*"),
+                statement(["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                          [f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/*",
+                           "arn:aws:bedrock:*::foundation-model/*"])])
         # Warm VMs can finish turns with the previous profile while the endpoint and ECS roll.
         old_policy = lookup(self.iam.get_role_policy, ["NoSuchEntity"], RoleName=self.name+"-runtime", PolicyName="application")
         if old_policy:
@@ -368,6 +370,7 @@ class Deployment:
             statement(["logs:CreateLogStream", "logs:PutLogEvents"], f"arn:aws:logs:{self.region}:{self.account}:log-group:{group}:*"),
             statement(["secretsmanager:GetSecretValue"], [password["ARN"],owner["ARN"],master])])
         task_role = self.role("api", "ecs-tasks.amazonaws.com", [
+            statement(["bedrock:ListFoundationModels","bedrock:ListInferenceProfiles"],"*"),
             statement(["xray:PutTraceSegments"],"*"),
             statement(["secretsmanager:GetSecretValue","secretsmanager:PutSecretValue"],channel_secrets),
             statement(["bedrock-agentcore:InvokeAgentRuntime"], [runtime, runtime + "/runtime-endpoint/DEFAULT"]),
@@ -376,6 +379,8 @@ class Deployment:
         container = {"name": "api", "image": image, "essential": True, "stopTimeout":120, "portMappings": [{"containerPort": 8081, "protocol": "tcp"}],
                      "secrets": [{"name": "DB_APP_PASSWORD", "valueFrom": password["ARN"]}],
                      "environment": [{"name": "RUNTIME_ARN", "value": runtime}, {"name":"RUNTIME_RELEASE","value":release},
+                                     {"name":"CHAT_MODEL_PROVIDER","value":"external" if configured else "bedrock"},
+                                     {"name":"BEDROCK_MODEL","value":self.args.bedrock_model},
                                      {"name":"CHANNEL_SECRET_PREFIX","value":self.name+"/channels"},{"name":"DB_HOST","value":db["Endpoint"]["Address"]},{"name":"MAIL_SECRET_PREFIX","value":self.name+"/mail"}],
                      "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": group,
                      "awslogs-region": self.region, "awslogs-stream-prefix": "api"}}}
@@ -498,8 +503,8 @@ class Deployment:
         subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True)
         rt_image, rt_repo = self.image("runtime", "harness/Dockerfile", [
             "requirements.txt","harness/stock-requirements.txt","harness/stock_skill.py","harness/subagents.py","harness/registry.py","harness/capabilities.json", "harness/extensions.py", "harness/telemetry.py", "harness/aws-mcp-tools.json",
-            *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/skill_routing.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/http_json.py"])
-        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/http_json.py"])
+            *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/skill_routing.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/bedrock_models.py", "shared/http_json.py"])
+        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
         runtime = self.runtime(rt_image, rt_repo, provider)
         self.transaction_search()
         self.trace_delivery(runtime, self.name+"-runtime")

@@ -13,7 +13,7 @@ from harness.runtime import Runtime
 
 class Registry(unittest.TestCase):
     def test_existing_choices_override_basic_defaults_without_rewriting_preferences(self):
-        expected = {"list_documents", "search_documents", "read_document", "save_document",
+        expected = {"web_fetch","list_documents", "search_documents", "read_document", "save_document",
                     "create_office_file", "create_artifact", "recall_memories", "save_memory",
                     "update_memory", "forget_memory"}
         with tempfile.TemporaryDirectory() as directory:
@@ -43,7 +43,7 @@ class Registry(unittest.TestCase):
             Runtime.execute(handler, {"starterExtensions":True}, "extensions.list", (), "actor", "session")
             rows = handler.send_json.call_args.args[1]["items"]
             self.assertEqual({r["name"] for r in rows if r["installed"]}, set(registry.CORE) | set(registry.BASIC))
-            self.assertTrue(all(r["origin"] == ("agentcore" if r["name"] in registry.CORE else "custom") for r in rows))
+            self.assertTrue(all(r["origin"] == ("harness" if r["name"]=="web_fetch" else "agentcore" if r["name"] in registry.CORE else "custom") for r in rows))
 
     def test_stock_skill_installs_adapters_and_honors_individual_choices(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -72,7 +72,7 @@ class Registry(unittest.TestCase):
             (root / "agenda.json").write_text("[]")
             (root / "extensions.json").write_text(json.dumps(registry.snapshot(account)))
             script = """import {apply} from './harness/calendar-tools.mjs';
-                const tools = {}; apply({tools:{register:t=>tools[t.name]=t}});
+                const tools = {}; apply({web:{registerFetchProvider:()=>{}},tools:{include:()=>{},register:t=>tools[t.name]=t}});
                 console.log(JSON.stringify(await tools.skill_a_stock_data.execute({action:'overview'})));"""
             env = {**os.environ, "PERSONAL_ASSISTANT_TURN":directory, "PERSONAL_DOCUMENT_DIR":directory,
                    "PERSONAL_APP_ROOT":str(agent.ROOT), "PATH":str(Path(sys.executable).parent)+os.pathsep+os.environ["PATH"]}
@@ -100,21 +100,21 @@ class Registry(unittest.TestCase):
                 (root/"extensions.json").write_text(json.dumps(registry.snapshot(root/"account")))
                 script="""import {apply} from './harness/calendar-tools.mjs';
                   import {deepStrictEqual} from 'node:assert';
-                  const tools={}; apply({tools:{register:t=>{
+                  const tools={}; apply({web:{registerFetchProvider:()=>{tools.web_fetch=["url"]}},tools:{include:()=>{},register:t=>{
                     deepStrictEqual(t.parameters,JSON.parse(JSON.stringify(t.parameters)));
                     tools[t.name]=t.parameters.required;
                   }}});
                   console.log(JSON.stringify(tools));"""
                 env={**os.environ,"PERSONAL_ASSISTANT_TURN":tmp,"PERSONAL_DOCUMENT_DIR":tmp,"ENABLE_BROWSER":"1","MEMORY_ID":"test-memory"}
                 return json.loads(subprocess.check_output(["node","--input-type=module","-e",script],env=env))
-            self.assertEqual(set(registered()),set(registry.CORE) | set(registry.BASIC))
+            self.assertEqual(set(registered()),(set(registry.CORE) - {"read_webpage"}) | set(registry.BASIC))
             registry.manage(root/"account","extensions.change",{"id":"read_skill","op":"install"})
             self.assertIn("read_skill",registered())
             registry.manage(root/"account","extensions.change",{"id":"aws-context","op":"install"})
             registry.manage(root/"account","extensions.change",{"id":"save_document","op":"edit",
                 "description":"使用默认标题","defaults":{"title":"文档.md"}})
             schema=registered()
-            self.assertEqual(set(schema),set(registry.CORE) | set(registry.BASIC) | {"read_skill","skill_aws_context"})
+            self.assertEqual(set(schema),(set(registry.CORE) - {"read_webpage"}) | set(registry.BASIC) | {"read_skill","skill_aws_context"})
             self.assertEqual(schema["save_document"],["content"])
             registry.manage(root/"account","extensions.change",{"id":"aws-context","op":"uninstall"})
             self.assertNotIn("skill_aws_context",registered())

@@ -10,6 +10,7 @@ from http.server import ThreadingHTTPServer
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from harness import telemetry, skill_routing
 from shared.http_json import JsonHandler
 
@@ -119,7 +120,7 @@ class Messages(JsonHandler):
         scope = skill_routing.lookup(path[1]) if path else None
         if self.path != "/v1/messages" and scope is None:
             return self.send_json(404, {})
-        model = os.environ["BEDROCK_MODEL"]
+        model = (scope.model if scope else None) or os.environ["BEDROCK_MODEL"]
         with telemetry.tracer.start_as_current_span("chat "+model, context=telemetry.model_parent,
                 attributes={"gen_ai.operation.name":"chat","gen_ai.provider.name":"aws.bedrock",
                             "gen_ai.request.model":model},record_exception=False) as span:
@@ -128,8 +129,19 @@ class Messages(JsonHandler):
     def stream_model(self, model, span, scope):
         try:
             req = converse_request(self.read_json(), model, scope)
-            stream = boto3.client("bedrock-runtime", config=Config(read_timeout=180)).converse_stream(**req)["stream"]
+            client = boto3.client("bedrock-runtime", config=Config(read_timeout=180))
+            try:
+                stream = client.converse_stream(**req)["stream"]
+            except ClientError as exc:
+                error = exc.response["Error"]
+                if error["Code"]!="ValidationException" or "toolChoice" not in req.get("toolConfig",{}) or "tool" not in error["Message"].lower():
+                    raise
+                del req["toolConfig"]["toolChoice"]
+                stream = client.converse_stream(**req)["stream"]
         except Exception as exc:
+            if scope and isinstance(exc,ClientError):
+                code = exc.response["Error"]["Code"]
+                scope.model_error = f"Bedrock 调用 {model} 失败（{code}）。请检查此模型的访问权限及工具支持，或在会话中更换模型。"
             telemetry.failed(span, type(exc).__name__)
             logging.warning("Bedrock request failed: %s", getattr(exc, "response", {}).get("Error", {}).get("Code",type(exc).__name__))
             return self.send_json(502, {"type":"error","error":{"type":"api_error","message":"Bedrock model call failed"}})

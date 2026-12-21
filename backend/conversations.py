@@ -1,6 +1,10 @@
 """Account-scoped history for web, messaging apps and background conversations."""
 from datetime import datetime
 import uuid
+import os
+
+from psycopg.types.json import Jsonb
+from shared import bedrock_models
 
 
 def cursor(body):
@@ -22,11 +26,16 @@ def page(rows, limit):
 
 def handle(db, actor, body):
     op = body.get("op", "list")
+    if op in ("models","model") and os.getenv("CHAT_MODEL_PROVIDER")=="external":
+        if op=="models":return {"default":None,"items":[]}
+        raise ValueError("当前环境使用外部模型服务。")
+    if op == "models":
+        return {"default":bedrock_models.default_model(),"items":bedrock_models.catalog()}
     if op == "create":
         sid = str(uuid.uuid4())
         project=str(uuid.UUID(body["projectId"])) if body.get("projectId") else None
         title="项目 · "+str(body.get("projectTitle") or "新会话")[:60] if project else None
-        db.execute("INSERT INTO conversations(id,actor,listed,project_id,title) VALUES (%s,%s,true,%s,%s)", (sid, actor,project,title))
+        db.execute("INSERT INTO conversations(id,actor,listed,project_id,title,model_id) VALUES (%s,%s,true,%s,%s,%s)", (sid, actor,project,title,bedrock_models.selected(body["modelId"]) if body.get("modelId") else None))
         return {"id": sid, "title": "新会话"}
     if op == "list":
         project=str(uuid.UUID(body["projectId"])) if body.get("projectId") else None
@@ -66,8 +75,34 @@ def handle(db, actor, body):
         """, (actor, project,project,term, stamp, stamp, key)).fetchall()
         return page(rows, 30)
     sid = str(uuid.UUID(body["id"]))
-    if not db.execute("SELECT 1 FROM conversations WHERE actor=%s AND id=%s", (actor,sid)).fetchone():
+    lock = " FOR UPDATE" if op in ("delete","model") else ""
+    thread = db.execute("SELECT model_id FROM conversations WHERE actor=%s AND id=%s"+lock,(actor,sid)).fetchone()
+    if not thread:
         raise ValueError("会话不存在")
+    if op == "model":
+        model = bedrock_models.selected(body.get("modelId"))
+        db.execute("UPDATE conversations SET model_id=%s WHERE actor=%s AND id=%s",(model,actor,sid))
+        return {"id":sid,"modelId":model}
+    if op == "delete":
+        # Preserve a connected messaging channel and start its next conversation empty.
+        links = db.execute("SELECT channel FROM channel_links WHERE actor=%s AND sid=%s FOR UPDATE",(actor,sid)).fetchall()
+        jobs = db.execute("SELECT status FROM assistant_jobs WHERE actor=%s AND sid=%s FOR UPDATE",(actor,sid)).fetchall()
+        delivery = db.execute("""SELECT 1 FROM channel_deliveries d JOIN assistant_jobs j ON j.id=d.job
+                                WHERE j.actor=%s AND j.sid=%s AND d.status IN ('pending','sending') LIMIT 1""",
+                              (actor,sid)).fetchone()
+        if delivery or any(j["status"] in ("queued","running") for j in jobs):
+            raise ValueError("此会话还有任务正在处理，请在完成后删除。")
+        if links:
+            fresh = str(uuid.uuid4())
+            db.execute("INSERT INTO conversations(id,actor) VALUES(%s,%s)",(fresh,actor))
+            db.execute("UPDATE channel_links SET sid=%s WHERE actor=%s AND sid=%s",(fresh,actor,sid))
+            db.execute("UPDATE assistant_jobs SET sid=%s WHERE actor=%s AND sid=%s AND NOT (payload ? 'prompt')",(fresh,actor,sid))
+        db.execute("DELETE FROM assistant_jobs WHERE actor=%s AND sid=%s",(actor,sid))
+        db.execute("DELETE FROM activity WHERE actor=%s AND data->>'sessionId'=%s",(actor,sid))
+        db.execute("DELETE FROM conversations WHERE actor=%s AND id=%s",(actor,sid))
+        db.execute("INSERT INTO assistant_jobs(id,actor,sid,payload) VALUES (%s,%s,%s,%s)",
+                   (uuid.uuid4(),actor,sid,Jsonb({"action":"conversation.purge","actor":str(actor)})))
+        return {"deleted":sid}
     if op == "rename":
         title = body["title"].strip()
         if not 1 <= len(title) <= 72:
@@ -95,4 +130,4 @@ def handle(db, actor, body):
           WHERE (%s::timestamptz IS NULL OR (t.created,id)<(%s,%s))
           ORDER BY t.created DESC,id DESC LIMIT 26
     """, (actor, sid, actor, sid, stamp, stamp, key)).fetchall()
-    return page(rows, 25)
+    return {**page(rows,25),"modelId":thread["model_id"] or bedrock_models.default_model()}

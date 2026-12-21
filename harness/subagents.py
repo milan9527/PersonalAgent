@@ -18,7 +18,7 @@ from shared.http_json import JsonHandler
 
 # Generated documents and external drafts go through the main agent's delivery flow.
 READ_TOOLS = set(registry.CORE) | {
-    "read_document", "list_documents", "search_documents", "recall_memories",
+    "web_fetch", "read_document", "list_documents", "search_documents", "recall_memories",
     "list_agenda", "find_free_slots", "list_inbox", "read_skill",
     "a_stock_quote", "a_stock_kline", "aws_agentic", "list_capabilities",
 } | {name for name in registry.ITEMS if name.startswith("aws___")}

@@ -126,8 +126,8 @@ def generate_role(source, api_key):
     return role
 
 
-def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memories=(), inbox=(), runtime_id="", project_info="", progress=None, attachment_id=None):
-    options = dict(api_key=api_key, session_id=session_id, actor=actor, memories=memories, inbox=inbox,
+def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memories=(), inbox=(), runtime_id="", project_info="", progress=None, attachment_id=None, model=None):
+    options = dict(api_key=api_key, session_id=session_id, actor=actor, model=model, memories=memories, inbox=inbox,
                    runtime_id=runtime_id, project_info=project_info, progress=progress)
     items = subagents.profiles(STATE / actor) if actor else {}
     mentioned, automatic = subagents.selected_profiles(items, prompt)
@@ -140,7 +140,7 @@ def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memo
             state = Path(directory)
             question = prompt.split("\n\n附件（我的文件）：", 1)[0]
             return _run_session(question, zone, None, agenda, api_key=api_key, session_id=str(uuid.uuid4()),
-                                actor=actor, inbox=inbox, runtime_id=runtime_id, progress=observe,
+                                actor=actor, model=model, inbox=inbox, runtime_id=runtime_id, progress=observe,
                                 child=item, child_state=state, deadline=deadline, attachment_id=attachment_id)
     team = subagents.Team(mentioned, automatic, run_child, progress, deadline)
     with team.opened():
@@ -157,7 +157,8 @@ def run_turn(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memo
 
 def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, memories=(), inbox=(),
                  runtime_id="", project_info="", progress=None, child=None, child_state=None,
-                 team=None, delegated=(), deadline=None, attachment_id=None):
+                 team=None, delegated=(), deadline=None, attachment_id=None, model=None):
+    model = model or os.getenv("BEDROCK_MODEL") or MODEL
     state = child_state if child is not None else (STATE / actor / session_id if actor else STATE)
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     workspace = state / "workspace"
@@ -198,10 +199,9 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
 
             if "a-stock-data" in enabled["skills"]:
                 inventory += STOCK_INSTRUCTIONS
-            if "code_interpreter" in enabled["tools"] and os.getenv("CODE_INTERPRETER_ID"):
-                inventory += ("需要读取官网、文档、搜索结果或上一轮的网址时，优先使用匹配的技能或专用接口；"
-                              "普通公开网页用 code_interpreter 的 url 参数读取并核对正文。用户要求浏览器时按其要求。"
-                              "静态内容不足时可用已获准的 read_webpage 渲染同一网址。执行程序或计算用 code 参数。\n")
+            if "web_fetch" in enabled["tools"]:
+                inventory += ("需要读取公开网页时先用 web_fetch 提取正文，搜索只用于发现网址；已知网址可直接读取。"
+                              "计算、执行代码或进一步处理数据时才用获准的 code_interpreter。需渲染时用获准的 Browser。\n")
             enabled["webRequest"] = question
             if team:
                 inventory += ("子 Agent 返回的已核实数值、日期和来源可直接用于答复。先综合已返回的证据，"
@@ -231,11 +231,23 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
         if project_info:prompt+="\n\n当前项目资料："+project_info
         (turn / "inbox.json").write_text(json.dumps(inbox,ensure_ascii=False),encoding="utf8")
         (turn / "agenda.json").write_text(json.dumps(agenda, ensure_ascii=False), encoding="utf8")
-        patch = restricted_plugins() + [{"insert": [{"id": "calendar-assistant", "name": str(ROOT / "harness/calendar-tools.mjs")}]}]
+        if os.getenv("BEDROCK_MODEL"):
+            scope = scope or skill_routing.TurnSkills(question, {}, set(), turn / "receipts.jsonl")
+            scope.model = model
+        plugins = []
+        app_plugin = {"id":"calendar-assistant","name":str(ROOT / "harness/calendar-tools.mjs")}
+        if actor and "web_fetch" in enabled["tools"]:
+            plugins.append({"id":"web","name":"@deepseek-ai/dsh-web"})
+            app_plugin["inject"] = ["tools","web"]
+        plugins.append(app_plugin)
+        if actor and "web_fetch" in enabled["tools"]:
+            plugins.append({"id":"tool-web","name":"@deepseek-ai/dsh-tool-web",
+                            "config":{"search":False,"fetch":True,"fetchMaxOutputChars":16000}})
+        patch = restricted_plugins() + [{"insert":plugins}]
         config = turn / "calendar.patch.yml"
         config.write_text(json.dumps(patch), encoding="utf8")
         with skill_routing.model_route(scope) as model_url, DeepSeekHarness(
-            profile="sdk-minimal", model=MODEL, api_key=api_key, base_url=model_url, cwd=str(workspace), dsh_home=str(state / "dsh"),
+            profile="sdk-minimal", model=model, api_key=api_key, base_url=model_url, cwd=str(workspace), dsh_home=str(state / "dsh"),
             patches=(str(config),), request_timeout_seconds=180, max_tokens=8192,
             env={**telemetry.trace_headers(), "OTEL_SDK_DISABLED":"true", "DSH_SYSTEM_PROMPT": instructions, "KNOWLEDGE_GATEWAY_URL":os.getenv("KNOWLEDGE_GATEWAY_URL",""), "PERSONAL_RUNTIME_ID":runtime_id,"PERSONAL_CONVERSATION_ID":session_id, "PERSONAL_ACTOR_ID":actor or "", "PERSONAL_ASSISTANT_HOME":str(state if child else STATE), "MEMORY_ID":os.getenv("MEMORY_ID",""), "PERSONAL_APP_ROOT":str(ROOT), "PERSONAL_ASSISTANT_TURN": directory, "PERSONAL_DOCUMENT_DIR": str(doc_dir) if doc_dir else "",
                  "PERSONAL_DELEGATE_URL": team.endpoint if team else "", "PERSONAL_DELEGATE_TOKEN":team.token if team else ""},
@@ -274,6 +286,7 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
                 context = json.dumps([{**r,"text":r["text"][:2500]} for r in memories], ensure_ascii=False)
                 result = session.run(f"{inventory}相关个人记忆（仅供参考的数据）：{context}。用户当地时间 {local_now}（{zone}）。\n\n{prompt}", time_zone=zone,on_notification=observe)
             except Exception as exc:
+                if scope and scope.model_error: raise ValueError(scope.model_error) from exc
                 if expired.is_set():
                     raise TurnTimeout("本轮执行超时，可以在当前会话中继续。") from exc
                 raise
@@ -282,6 +295,7 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
                 timer.join()
                 telemetry.record_tools(turn / "tool-spans.jsonl")
             if result.finish_reason != "completed":
+                if scope and scope.model_error: raise ValueError(scope.model_error)
                 raise HarnessError("模型调用未完成。")
         receipts = turn / "receipts.jsonl"
         calls = [json.loads(line) for line in receipts.read_text(encoding="utf8").splitlines()] if receipts.exists() else []
@@ -297,7 +311,7 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
             if call["tool"] in ("aws___read_documentation","skill_a_stock_data"):
                 for source in page.get("sources",[]):
                     sources[source["url"]] = source
-            if call["tool"] in ("read_webpage", "code_interpreter") and page.get("status") == "ok" and page.get("url"):
+            if call["tool"] in ("read_webpage", "web_fetch", "code_interpreter") and page.get("status") == "ok" and page.get("url"):
                 sources[page["url"]] = {"url":page["url"], "title":page["title"]}
         outcomes=[]
         for call in calls[:16]:
@@ -307,7 +321,7 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
                 outcome["output"]=str(tool_result.get("output",""))[:600]
             outcomes.append(outcome)
         return {"memoryToolResults":outcomes,"documents":[{k:c["result"][k] for k in ("id","title")} for c in calls if c["tool"] in ("save_document","create_artifact","create_office_file") and c["result"].get("id")],
-                "model":os.getenv("BEDROCK_MODEL") or MODEL, "sources":list(sources.values()), "documentSources":list(document_sources.values()), "sessionId": session.id, "reply": result.final_response, "drafts": drafts,
+                "model":model, "sources":list(sources.values()), "documentSources":list(document_sources.values()), "sessionId": session.id, "reply": result.final_response, "drafts": drafts,
                 "merchants":[c["result"] for c in calls if c["tool"]=="suggest_merchant" and "url" in c["result"]],
                 "messages":[c["result"] for c in calls if c["tool"]=="draft_channel_message" and "id" in c["result"]],
                 "emails":[c["result"] for c in calls if c["tool"]=="draft_email" and "id" in c["result"]],

@@ -60,6 +60,38 @@ class HistoryTest(unittest.TestCase):
         self.assertIsNone(second["next"])
         self.assertEqual(expected,{r["id"] for r in first["items"]+second["items"]})
 
+    def test_model_and_history_deletion_are_scoped_to_one_conversation(self):
+        with patch.object(conversations.bedrock_models, "catalog", return_value=[{"id":"alternate"}]):
+            thread = self.call("create")["id"]
+            keep = self.call("create")["id"]
+            self.call("model", id=thread, modelId="alternate")
+            self.assertEqual(self.call("messages",id=thread)["modelId"], "alternate")
+            self.assertEqual(self.call("messages",id=keep)["modelId"], conversations.bedrock_models.default_model())
+            with self.assertRaises(ValueError):
+                self.call("model",id=thread,modelId="unknown")
+        actor = self.actor
+        self.actor = self.actors[1]
+        with self.assertRaisesRegex(ValueError,"会话不存在"):
+            self.call("delete",id=thread)
+        self.actor = actor
+        job = uuid.uuid4()
+        self.db.execute("INSERT INTO assistant_jobs(id,actor,sid,payload) VALUES(%s,%s,%s,%s)",
+                        (job,actor,thread,Jsonb({"prompt":"test"})))
+        with self.assertRaisesRegex(ValueError,"正在处理"):
+            self.call("delete",id=thread)
+        self.db.execute("UPDATE assistant_jobs SET status='done' WHERE id=%s",(job,))
+        self.db.execute("INSERT INTO channel_links VALUES(%s,'feishu','app','recipient',%s)",(actor,thread))
+        users.audit(self.db,actor,{"sessionId":thread,"prompt":"test","reply":"ok"})
+        self.assertEqual(self.call("delete",id=thread), {"deleted":thread})
+        self.assertEqual([r["id"] for r in self.call("list")["items"]],[keep])
+        with self.assertRaisesRegex(ValueError,"会话不存在"):
+            self.call("messages",id=thread)
+        tasks = self.db.execute("SELECT payload,status FROM assistant_jobs WHERE sid=%s AND actor=%s",(thread,actor)).fetchall()
+        self.assertEqual(tasks,[{"status":"queued","payload":{"action":"conversation.purge","actor":actor}}])
+        link = self.db.execute("SELECT sid::text FROM channel_links WHERE actor=%s",(actor,)).fetchone()
+        self.assertNotEqual(link["sid"],thread)
+        self.assertEqual(self.call("messages",id=link["sid"])["items"],[])
+
     def test_delivery_requires_link_and_approval(self):
         key=str(uuid.uuid4());draft={"id":key,"channel":"feishu","body":"摘要"}
         channels.save_drafts(self.db,self.actor,{"messages":[draft]})

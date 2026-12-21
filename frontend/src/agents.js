@@ -4,7 +4,7 @@ const node = (tag, text = '') => Object.assign(document.createElement(tag), {tex
 const modes = {mention:'仅点名时调用',auto:'允许主助理自动调用',off:'已停用'};
 const toolNames = {
   read_webpage:'阅读公开网页', search_web:'网页搜索', search_knowledge_base:'共享知识库',
-  code_interpreter:'代码解释器', list_documents:'列出授权文件', read_document:'阅读授权文件',
+  web_fetch:'提取网页正文', code_interpreter:'代码解释器', list_documents:'列出授权文件', read_document:'阅读授权文件',
   search_documents:'搜索授权文件', recall_memories:'检索我的长期记忆', list_inbox:'读取已同步邮件',
   list_agenda:'读取日程', find_free_slots:'查找空档', read_skill:'读取技能说明',
   a_stock_quote:'A 股行情', a_stock_kline:'A 股 K 线', list_capabilities:'列出可用工具'

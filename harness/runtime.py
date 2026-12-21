@@ -56,7 +56,7 @@ class Runtime(JsonHandler):
                 except (FileNotFoundError, ValueError) as exc:
                     telemetry.failed(span,type(exc).__name__)
                     if action == "chat":
-                        return self.finish_chat({"error":"读取会话或资料失败，请在此会话重试。"})
+                        return self.finish_chat({"error":str(exc) if str(exc).startswith("Bedrock 调用") else "读取会话或资料失败，请在此会话重试。"})
                     message="文件或上传记录不存在，请刷新后重试。" if isinstance(exc,FileNotFoundError) else str(exc)
                     return self.send_json(200,{"error":message})
                 except Exception as exc:
@@ -131,6 +131,19 @@ class Runtime(JsonHandler):
         return os.environ["DEEPSEEK_API_KEY"]
 
     def execute(self, body, action, args, actor, session_id):
+        if action == "conversation.purge":
+            import shutil
+            folder = STATE / str(uuid.UUID(actor)) / str(uuid.UUID(session_id))
+            if folder.exists(): shutil.rmtree(folder)
+            if os.getenv("MEMORY_ID"):
+                c = boto3.client("bedrock-agentcore")
+                scope = dict(memoryId=os.environ["MEMORY_ID"],actorId=actor,sessionId=session_id)
+                events = [event["eventId"] for page in c.get_paginator("list_events").paginate(**scope,includePayloads=False)
+                          for event in page.get("events",[])]
+                for event in events:
+                    try: c.delete_event(**scope,eventId=event)
+                    except c.exceptions.ResourceNotFoundException: pass
+            return self.send_json(200,{"deleted":session_id})
         if action in ("agents.list","agents.mentions","agents.generate","agents.save","agents.delete"):
             from harness import subagents
             try:
@@ -165,6 +178,10 @@ class Runtime(JsonHandler):
             else:raise ValueError("不支持的文件操作。")
             return self.send_json(200,result)
         if action != "chat": raise ValueError("Unknown action")
+        model = None
+        if os.getenv("BEDROCK_MODEL") and body.get("modelId"):
+            from shared.bedrock_models import selected
+            model = selected(body["modelId"])
         key = self.model_key()
         mid=os.getenv("MEMORY_ID")
         memories=[]
@@ -181,7 +198,7 @@ class Runtime(JsonHandler):
             from harness import projects
             project_info,refs=projects.context(STATE/actor,body["projectId"])
         self.progress("starting")
-        response = run_turn(*args, api_key=key, session_id=session_id, actor=actor, memories=memories, inbox=body.get("inbox",[]), runtime_id=body.get("runtimeId",""), project_info=project_info, attachment_id=body.get("attachmentId"), progress=self.progress if self.emit else None)
+        response = run_turn(*args, api_key=key, session_id=session_id, model=model, actor=actor, memories=memories, inbox=body.get("inbox",[]), runtime_id=body.get("runtimeId",""), project_info=project_info, attachment_id=body.get("attachmentId"), progress=self.progress if self.emit else None)
         self.progress("saving")
         outcomes=response.pop("memoryToolResults",[])
         if refs:response["projectSources"]=refs

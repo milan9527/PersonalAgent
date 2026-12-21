@@ -1,4 +1,4 @@
-"""Read public pages in AgentCore Code Interpreter or render them with Browser."""
+"""Read public pages for Harness Web Fetch and render interactive pages with AgentCore Browser."""
 import ipaddress
 import json
 import os
@@ -153,5 +153,71 @@ def browse(url):
         client.stop_browser_session(browserIdentifier=browser,sessionId=run["sessionId"],**trace_args)
 
 
+def fetch_public(url):
+    """Return a bounded response for the native Harness web_fetch renderer."""
+    import html
+    import re
+    import ssl
+    from urllib.parse import urljoin
+    import urllib3
+
+    try:
+        for _ in range(6):
+            target = urlparse(url)
+            if (len(url)>4096 or target.scheme != "https" or not target.hostname or target.username is not None
+                    or target.password is not None or target.port not in (None,443)):
+                return {"status":"invalid","message":"需要公开 HTTPS 网址。"}
+            host = target.hostname.encode("idna").decode()
+            addresses = [ipaddress.ip_address(row[4][0]) for row in socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)]
+            if not addresses or not all(a.is_global and not a.is_multicast and not a.is_reserved for a in addresses):
+                return {"status":"invalid","message":"需要公开 HTTPS 网址。"}
+            address = min(addresses,key=lambda a:a.version)
+            pool = urllib3.HTTPSConnectionPool(str(address),port=443,server_hostname=host,assert_hostname=host,
+                                              ssl_context=ssl.create_default_context())
+            try:
+                path = target._replace(scheme="",netloc="",path=target.path or "/",fragment="").geturl()
+                response = pool.urlopen("GET",path,headers={"Host":target.netloc,"User-Agent":"PersonalAgent/1.0",
+                    "Accept-Encoding":"identity"},redirect=False,retries=False,preload_content=False,
+                    timeout=urllib3.Timeout(connect=4,read=7))
+                try:
+                    status = response.status
+                    if status in (301,302,303,307,308) and response.headers.get("Location"):
+                        url = urljoin(url,response.headers["Location"])
+                        continue
+                    mime = response.headers.get("Content-Type","").lower()
+                    kind = "html" if "text/html" in mime or "xhtml+xml" in mime else "text"
+                    if kind=="text" and not (mime.startswith("text/") or "json" in mime or "xml" in mime):
+                        return {"status":"unavailable","message":"该网页未返回可读取的文本。"}
+                    raw = response.read(360001,decode_content=False)
+                    charset = re.search(r'charset=["\']?([\w.-]+)',mime)
+                    content = raw[:360000].decode(charset[1] if charset else "utf-8","replace")
+                    title = re.search(r"<title[^>]*>(.*?)</title>",content,re.I|re.S)
+                    if kind=="html" and content.strip():
+                        from lxml import html as dom, etree
+                        try:
+                            document = dom.fromstring(content,parser=dom.HTMLParser(no_network=True))
+                            for el in document.xpath("//script|//style|//svg|//template|//noscript|//*[@hidden]"):
+                                el.drop_tree()
+                            roots = document.xpath("//main") or document.xpath("//article") or document.xpath("//body")
+                            root = roots[0] if roots else document
+                            for el in root.iter():
+                                for attr in list(el.attrib):
+                                    if attr not in ("href","alt","colspan","rowspan"): del el.attrib[attr]
+                                if el.get("href"): el.set("href",urljoin(url,el.get("href")))
+                            content = dom.tostring(root,encoding="unicode")
+                        except (ValueError,etree.ParserError):
+                            pass
+                    outcome = "ok" if 200<=status<300 else "restricted" if status in (401,403,429) else "unavailable"
+                    return {"status":outcome,"statusCode":status,"url":url,"title":html.unescape(title[1]).strip()[:240] if title else url,
+                            "body":{"kind":kind,"content":content},"truncated":len(raw)>360000}
+                finally:
+                    response.close()
+            finally:
+                pool.close()
+        return {"status":"unavailable","message":"网页重定向过多。"}
+    except (OSError,ValueError,LookupError,urllib3.exceptions.HTTPError):
+        return {"status":"unavailable","message":"无法获取公开网页正文。"}
+
+
 if __name__=="__main__":
-    print(json.dumps(browse(sys.argv[1]),ensure_ascii=False))
+    print(json.dumps(fetch_public(sys.argv[2]) if sys.argv[1]=="--fetch" else browse(sys.argv[1]),ensure_ascii=False))

@@ -11,6 +11,7 @@
 !shared/
 !shared/event.js
 !shared/http_json.py
+!shared/bedrock_models.py
 !package.json
 !requirements.txt
 !harness/personal.py

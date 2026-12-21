@@ -146,14 +146,31 @@
       }
     },
     {
+      "name": "web_fetch",
+      "description": "直接读取公开 HTTPS 网页正文、官方文档或文本接口，可用于阅读搜索结果和此前引用的来源。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "公开 HTTPS 网址"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "code_interpreter",
-      "description": "读取公开网页或运行代码。普通网页、官方文档、搜索结果和之前引用的网址用 url；计算或执行程序用 code。",
+      "description": "运行 Python、JavaScript 或 TypeScript，进行计算、程序执行和数据分析。",
       "parameters": {
         "type": "object",
         "properties": {
           "code": {
             "type": "string",
-            "description": "要在沙箱中运行的代码，最多 16000 字符"
+            "description": "要运行的代码"
           },
           "language": {
             "type": "string",
@@ -162,13 +179,11 @@
               "javascript",
               "typescript"
             ]
-          },
-          "url": {
-            "type": "string",
-            "description": "要读取的公开 HTTPS 网页，返回正文和链接。url 和 code 二选一。"
           }
         },
-        "required": [],
+        "required": [
+          "code"
+        ],
         "additionalProperties": false
       }
     },

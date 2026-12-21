@@ -257,3 +257,7 @@ body[data-view=chat] #primary-column>*{width:100%}body[data-view=chat]:not(.offl
 #mention-options [role=option]:hover,#mention-options [aria-selected=true]{background:var(--tint)}
 #mention-options small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--quiet)}
 #mention-feedback:not(:empty){padding:10px 12px;color:var(--quiet)}#mention-feedback a{color:var(--green);margin-left:.5em}
+
+.chat-model{display:inline-flex;align-items:center;gap:5px;color:#425651}
+.chat-model[hidden]{display:none}.chat-model select{max-width:min(29vw,210px);font:inherit;font-size:12px;color:inherit;background:#fff;border:1px solid #ced9cf;border-radius:6px;padding:5px}
+.chat-nav{flex-wrap:wrap}.thread-delete{font-size:11px;padding:4px 6px;color:#8d3d34}

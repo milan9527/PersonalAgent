@@ -39,6 +39,7 @@ UPDATE assistant_jobs SET payload=payload-'binary'-'content'-'text'-'inbox'
     WHERE status IN ('done','failed') AND (payload ?| ARRAY['binary','content','text','inbox']);
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS project_id uuid;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS title text;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS model_id text;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS listed boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS conversation_owner ON conversations(actor);
 CREATE INDEX IF NOT EXISTS job_transcript ON assistant_jobs(actor,sid,created,id) WHERE payload ? 'prompt';
@@ -128,7 +129,7 @@ def login(name,password):
 def conversation(db, actor_id, previous):
     if previous:
         sid=str(uuid.UUID(previous))
-        if not db.execute("SELECT 1 FROM conversations WHERE id=%s AND actor=%s",(sid,actor_id)).fetchone():
+        if not db.execute("SELECT 1 FROM conversations WHERE id=%s AND actor=%s FOR KEY SHARE",(sid,actor_id)).fetchone():
             raise ValueError("会话不存在。")
         return sid
     sid=str(uuid.uuid4())

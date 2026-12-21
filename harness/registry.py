@@ -10,6 +10,7 @@ ITEMS = {row["name"]:(kind,row) for kind,rows in CATALOG.items() for row in rows
 CORE = {"read_webpage":"Browser", "code_interpreter":"Code Interpreter", "search_web":"Web Search",
         "search_knowledge_base":"Knowledge Base"}
 BASIC = {
+    "web_fetch":"DeepSeek Harness Web Fetch",
     "list_documents":"列出文件", "search_documents":"搜索文件", "read_document":"阅读文件",
     "save_document":"保存文档", "create_office_file":"生成 Office 文档", "create_artifact":"制作交互作品",
     "save_memory":"保存记忆", "recall_memories":"检索记忆", "update_memory":"更正记忆", "forget_memory":"删除记忆",
@@ -22,7 +23,7 @@ def config(folder):
 
 
 def entry(name, changes):
-    if name in CORE:
+    if name in CORE or name=="web_fetch":
         return {"installed":True, "enabled":True}
     default = name in BASIC
     if name in ("a_stock_quote", "a_stock_kline"):
@@ -55,7 +56,8 @@ def listing(changes):
         row["kind"] = "skill" if kind=="skills" else "tool"
         row["builtin"] = CORE.get(name,"")
         row["basic"] = BASIC.get(name,"")
-        row["origin"] = "agentcore" if name in CORE else "custom"
+        row["origin"] = "harness" if name=="web_fetch" else "agentcore" if name in CORE else "custom"
+        if name=="web_fetch":row["builtin"]="DeepSeek Harness Web Fetch"
         rows.append(row)
     return {"items":rows}
 
@@ -94,8 +96,8 @@ def manage(folder,action,body):
         if kind=="skills" and item["installed"]:
             return {"content":item.get("content") if "content" in item else (ROOT/"skills"/name/"SKILL.md").read_text()}
         return {}
-    if action!="extensions.change" or name in CORE:
-        raise ValueError("AgentCore 内置工具固定启用。")
+    if action!="extensions.change" or name in CORE or name=="web_fetch":
+        raise ValueError("内置工具固定启用。")
     folder.mkdir(parents=True,exist_ok=True,mode=0o700)
     with (folder/".extensions.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)

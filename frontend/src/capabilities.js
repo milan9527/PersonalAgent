@@ -94,7 +94,7 @@ export async function renderCapabilities(panel,feedback,api,isCurrent,initialNam
       const card=element('article',undefined,'resource-card extension-card');
       card.dataset.name=item.name;
       const label=item.basic?'基本工具':item.kind==='skill'?'自定义技能':'自定义工具';
-      card.append(element('small',item.builtin?'AWS · AgentCore':label+' · '+(!item.installed?'可安装':item.enabled?'已启用':'已停用')),
+      card.append(element('small',item.origin==='harness'?'DeepSeek Harness · 内置':item.builtin?'AWS · AgentCore':label+' · '+(!item.installed?'可安装':item.enabled?'已启用':'已停用')),
         element('strong',item.basic||item.builtin||item.name),element('p',item.description));
       if(item.builtin||item.basic)card.append(element('code',item.name));
       if(item.source){

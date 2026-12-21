@@ -39,7 +39,7 @@
         <div id="thread-list"></div><p id="thread-status" role="status"></p><button type="button" class="link" id="more-threads" hidden>更多会话</button>
       </aside>
       <section id="assistant" class="panel assistant" hidden>
-        <div class="section-title"><div class="panel-heading"><span class="tile mint"><i class="bi bi-stars" aria-hidden="true"></i></span><h2 id="thread-title">助理对话</h2></div><div class="chat-nav"><button id="show-history" class="link" type="button" data-online><i class="bi bi-clock-history" aria-hidden="true"></i> 历史</button><button type="button" class="link" id="new-chat"><i class="bi bi-plus-lg" aria-hidden="true"></i> 新会话</button></div></div>
+        <div class="section-title"><div class="panel-heading"><span class="tile mint"><i class="bi bi-stars" aria-hidden="true"></i></span><h2 id="thread-title">助理对话</h2></div><div class="chat-nav"><label class="chat-model" hidden><i class="bi bi-cpu" aria-hidden="true"></i><select id="chat-model" aria-label="此会话使用的模型"></select></label><button id="show-history" class="link" type="button" data-online><i class="bi bi-clock-history" aria-hidden="true"></i> 历史</button><button type="button" class="link" id="new-chat"><i class="bi bi-plus-lg" aria-hidden="true"></i> 新会话</button></div></div>
         <button id="older-turns" class="link" type="button" hidden>查看更早消息</button>
         <div id="chat-output" role="log" aria-live="polite"></div>
         <p id="chat-status" role="status"></p><form id="chat-form"><label class="sr-only" for="request">发消息给助理</label><div class="composer-box">
