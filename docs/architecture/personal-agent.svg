@@ -190,7 +190,8 @@
 <rect x="811" y="417" width="337" height="93" rx="7" fill="#f0faf7" stroke="#379381" stroke-width="1.4"/>
 <use xlink:href="#icon-agent" x="824" y="441.5" width="44" height="44"/>
 <text x="880" y="457.5" class="name" >AgentCore Runtime</text>
-<text x="880" y="481.5" class="sub" >DeepSeek Harness · VPC 接入</text>
+<text x="880" y="478.5" class="sub" >DeepSeek Harness · VPC 接入</text>
+<text x="880" y="498.5" class="sub" >内置 Web Fetch</text>
 </g>
 <g class="service">
 <rect x="394" y="554" width="326" height="79" rx="7" fill="#ffffff" stroke="#c5d0d9" stroke-width="1.4"/>
@@ -209,8 +210,8 @@
 <rect x="59" y="733" width="242" height="100" rx="7" fill="#ffffff" stroke="#c5d0d9" stroke-width="1.4"/>
 <use xlink:href="#icon-model" x="72" y="761.0" width="44" height="44"/>
 <text x="128" y="767.0" class="name" >Amazon Bedrock</text>
-<text x="128" y="791.0" class="sub" >GPT-6.2 Astra</text>
-<text x="128" y="811.0" class="sub" >跨区域推理</text>
+<text x="128" y="791.0" class="sub" >默认 GPT-6.2 Sol</text>
+<text x="128" y="811.0" class="sub" >按会话选择推理模型</text>
 </g>
 <g class="service">
 <rect x="311" y="733" width="277" height="100" rx="7" fill="#ffffff" stroke="#c5d0d9" stroke-width="1.4"/>
