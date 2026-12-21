@@ -198,6 +198,10 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
 
             if "a-stock-data" in enabled["skills"]:
                 inventory += STOCK_INSTRUCTIONS
+            if "code_interpreter" in enabled["tools"] and os.getenv("CODE_INTERPRETER_ID"):
+                inventory += ("本轮 Code Interpreter 可通过 HTTPS 读取公开数据。需要运行程序、解析静态网页表格或计算指标时，"
+                              "先取已有技能提供的数据，或用解释器读取指定的公开来源并处理，只依据实际输出报告结果。"
+                              "需要 JavaScript 渲染的页面可用获准的 Browser。\n")
             if team:
                 inventory += ("子 Agent 返回的已核实数值、日期和来源可直接用于答复。先综合已返回的证据，"
                               "只补查用户所问且尚缺的数据；无需为重复核验已有行情再搜索或打开网页。\n")

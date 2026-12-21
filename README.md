@@ -16,7 +16,7 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 
 [![PersonalAgent 的 AWS 架构。CloudFront 分发前端，ECS 调用 AgentCore Runtime，RDS、EFS 和 AgentCore Memory 分别保存业务数据、文件和长期记忆。](docs/architecture/personal-agent.png)](docs/architecture/personal-agent.svg)
 
-CloudFront 通过 OAC 读取私有 S3 中的前端资源。API 请求经 API Gateway、VPC Link 和内网 ALB 到达 ECS。RDS for PostgreSQL 保存账号、会话索引和任务状态。Runtime 将 EFS 挂载到 `/mnt/personal`，保存个人文件及 Harness 会话历史。AgentCore Memory 按账号提取和检索长期记忆。
+CloudFront 通过 OAC 读取私有 S3 中的前端资源。API 请求经 API Gateway、VPC Link 和内网 ALB 到达 ECS。RDS for PostgreSQL 保存账号、会话索引和任务状态。Runtime 将 EFS 挂载到 `/mnt/personal`，保存个人文件及 Harness 会话历史。AgentCore Memory 按账号提取和检索长期记忆。部署脚本创建使用 PUBLIC 网络的 AgentCore Code Interpreter，Runtime 通过 `CODE_INTERPRETER_ID` 选择它来读取公开数据并运行代码。
 
 ## 功能
 

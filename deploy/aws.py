@@ -192,6 +192,28 @@ class Deployment:
         if not any(d["deliverySourceName"] == source and d["deliveryDestinationArn"] == destination for d in deliveries):
             logs.create_delivery(deliverySourceName=source,deliveryDestinationArn=destination)
 
+    def code_interpreter(self):
+        name = self.name.replace("-", "_") + "_public"
+        control = self.control
+        pages = control.get_paginator("list_code_interpreters").paginate(type="CUSTOM")
+        identifier = next((item["codeInterpreterId"] for page in pages for item in page["codeInterpreterSummaries"]
+                           if item["name"] == name and item["status"] != "DELETED"), None)
+        if not identifier:
+            token = hashlib.sha256(f"{self.account}/{self.region}/{name}/PUBLIC".encode()).hexdigest()
+            created = control.create_code_interpreter(
+                name=name, networkConfiguration={"networkMode":"PUBLIC"}, clientToken=token,
+                description="Public web access for PersonalAgent code execution", tags={"Application":self.name})
+            identifier = created["codeInterpreterId"]
+
+        def read():
+            return control.get_code_interpreter(codeInterpreterId=identifier)
+
+        wait_state(lambda: read()["status"], {"READY"}, {"CREATE_FAILED","DELETING","DELETED","DELETE_FAILED"})
+        interpreter = read()
+        if interpreter["networkConfiguration"]["networkMode"] != "PUBLIC":
+            raise ValueError(f"Code Interpreter {name} requires PUBLIC network mode")
+        return interpreter
+
     def runtime(self, image, repository, provider):
         control, name = self.control, self.name.replace("-", "_")
         agent_arn = f"arn:aws:bedrock-agentcore:{self.region}:{self.account}"
@@ -205,6 +227,10 @@ class Deployment:
                                 workload_dir + "/workload-identity/" + name + "-*"])]
         from knowledge import prepare_knowledge, gateway_network
         storage = self.storage
+        interpreter = self.code_interpreter()
+        interpreter_arns = [f"arn:aws:bedrock-agentcore:{self.region}:{owner}:code-interpreter/aws.codeinterpreter.v1"
+                            for owner in ("aws", self.account)]
+        interpreter_arns.append(interpreter["codeInterpreterArn"])
         storage.update(prepare_knowledge(self))
         gateway_network(self,storage)
         role_rules.extend([
@@ -213,7 +239,7 @@ class Deployment:
                        "bedrock-agentcore:BatchCreateMemoryRecords","bedrock-agentcore:BatchUpdateMemoryRecords","bedrock-agentcore:GetMemoryRecord","bedrock-agentcore:DeleteMemoryRecord"],
                       [agent_arn + ":memory/" + storage["memory"],agent_arn + ":memory/" + storage["memory"] + "/*"]),
             statement(["bedrock-agentcore:StartCodeInterpreterSession","bedrock-agentcore:InvokeCodeInterpreter","bedrock-agentcore:StopCodeInterpreterSession"],
-                      [f"arn:aws:bedrock-agentcore:{self.region}:{owner}:code-interpreter/aws.codeinterpreter.v1" for owner in ("aws",self.account)]),
+                      interpreter_arns),
             statement(["logs:PutResourcePolicy"],[logs,logs+":*"]),
             statement(["xray:PutTraceSegments","xray:PutTelemetryRecords","xray:GetSamplingRules","xray:GetSamplingTargets"],"*"),
             statement(["cloudwatch:PutMetricData"],"*") | {"Condition":{"StringEquals":{"cloudwatch:namespace":"bedrock-agentcore"}}},
@@ -241,6 +267,7 @@ class Deployment:
                     "networkConfiguration": {"networkMode": "VPC","networkModeConfig":{"subnets": self.args.runtime_subnets,"securityGroups":[storage["rt_sg"]]}}, "protocolConfiguration": {"serverProtocol": "HTTP"},
                     "filesystemConfigurations": [{"efsAccessPoint": {"mountPath": "/mnt/personal","accessPointArn":storage["ap"]}}],
                     "environmentVariables": {"PERSONAL_ASSISTANT_HOME": "/mnt/personal","MEMORY_ID":storage["memory"],"KNOWLEDGE_GATEWAY_URL":storage["knowledge_url"],"ENABLE_BROWSER":"1",
+                    "CODE_INTERPRETER_ID":interpreter["codeInterpreterId"],
                     "UNIFIED_TRACES_DESTINATION_ENABLED":"true","OTEL_PROPAGATORS":"tracecontext,xray,baggage",
                     "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT":"false","OTEL_PYTHON_DISABLED_INSTRUMENTATIONS":"botocore,bedrock",
                     "OTEL_RESOURCE_ATTRIBUTES":"deployment.environment.name=production","OTEL_TRACES_SAMPLER":"always_on",

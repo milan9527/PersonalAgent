@@ -238,7 +238,7 @@ def interpret(code, language="python"):
     if language not in ("python", "javascript", "typescript") or not 0 < len(code.strip()) <= 16000:
         raise ValueError("代码或语言无效")
     client = boto3.client("bedrock-agentcore", config=Config(connect_timeout=3,read_timeout=36,retries={"total_max_attempts":1}))
-    tool = {"codeInterpreterIdentifier":"aws.codeinterpreter.v1"}
+    tool = {"codeInterpreterIdentifier":os.environ.get("CODE_INTERPRETER_ID","aws.codeinterpreter.v1")}
     if os.getenv("PERSONAL_TRACE_PARENT"):
         tool["traceParent"] = os.environ["PERSONAL_TRACE_PARENT"]
     run = client.start_code_interpreter_session(**tool, sessionTimeoutSeconds=120)

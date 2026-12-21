@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -102,7 +103,9 @@ class Extensions(unittest.TestCase):
         client=MagicMock()
         client.start_code_interpreter_session.return_value={"sessionId":"test"}
         client.invoke_code_interpreter.side_effect=RuntimeError("test")
-        with patch("boto3.client",return_value=client):
+        with patch.dict(os.environ, {"CODE_INTERPRETER_ID":"configured-interpreter"}), patch("boto3.client",return_value=client):
             with self.assertRaises(RuntimeError):
                 extensions.interpret("print(1)")
+        for method in (client.start_code_interpreter_session, client.invoke_code_interpreter, client.stop_code_interpreter_session):
+            self.assertEqual(method.call_args.kwargs["codeInterpreterIdentifier"], "configured-interpreter")
         self.assertEqual(client.stop_code_interpreter_session.call_args.kwargs["sessionId"],"test")
