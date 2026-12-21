@@ -17,8 +17,14 @@ test('native Web Fetch gates Browser per URL, turn and role', async t => {
   mkdirSync(join(dir,'harness'));
   writeFileSync(join(dir,'harness/web.py'), [
     'import sys,json',
+    'from pathlib import Path',
     'u=sys.argv[-1]',
-    'print(json.dumps({"url":u,"status":"restricted" if u.endswith("/restricted") else "ok" if u.endswith(("/ok","/shell")) else "unavailable","needsRender":u.endswith("/shell"),"statusCode":403,"body":{"kind":"text","content":"fixture"}}))'
+    'route=u.rsplit("/",1)[-1]',
+    'if route=="dns": print(json.dumps({"status":"unavailable","message":"DNS failure"})); sys.exit()',
+    'status=int(route) if route.isdigit() else 200',
+    'target=u.replace("/redirect","/shell")',
+    'render=target.endswith("/shell") and not Path("static-ready").exists()',
+    'print(json.dumps({"url":target,"status":"ok" if status==200 else "unavailable","needsRender":render,"statusCode":status,"body":{"kind":"text","content":"fixture"}}))'
   ].join('\n'));
   function registry(question, names) {
     const definitions = new Map(), includes = [];
@@ -28,20 +34,30 @@ test('native Web Fetch gates Browser per URL, turn and role', async t => {
     return name => definitions.get(name) || includes.map(i=>i.get(name)).find(Boolean);
   }
   const both = ['web_fetch','read_webpage'];
-  const urls = ['https://example.com/data','https://example.com/other','https://example.com/restricted'];
+  const site = 'https://example.com/';
   const turn = registry('具体怎么实现的', both);
   assert.equal(turn('read_webpage'),undefined);
   await turn('web_fetch').fetch({url:'https://example.com/ok'});
   assert.equal(turn('read_webpage'),undefined);
-  const shell = registry('读取网页',both);
-  await shell('web_fetch').fetch({url:'https://example.com/shell'});
-  assert.deepEqual(shell('read_webpage').parameters.properties.url.enum,['https://example.com/shell']);
-  await turn('web_fetch').fetch({url:urls[2]});
+  for (const status of [404,410,403,429,500]) {
+    await assert.rejects(turn('web_fetch').fetch({url:site+status}),new RegExp('HTTP '+status));
+    assert.equal(turn('read_webpage'),undefined);
+  }
+  await assert.rejects(turn('web_fetch').fetch({url:site+'dns'}),/DNS/);
   assert.equal(turn('read_webpage'),undefined);
-  await turn('web_fetch').fetch({url:urls[0]});
-  assert.deepEqual(turn('read_webpage').parameters.properties.url.enum,[urls[0]]);
-  assert.equal(turn('read_webpage'),turn('read_webpage'));
-  await assert.rejects(turn('read_webpage').execute({url:urls[1]}),/请先/);
+  const shell = registry('读取网页',both);
+  await shell('web_fetch').fetch({url:site+'redirect'});
+  const browser = shell('read_webpage');
+  assert.deepEqual(browser.parameters.properties.url.enum,[site+'redirect',site+'shell']);
+  await assert.rejects(browser.execute({url:site+'404'}),/没有待渲染/);
+  assert.equal(turn('read_webpage'),undefined);
+  await browser.execute({url:site+'shell'});
+  assert.equal(shell('read_webpage'),undefined);
+  await shell('web_fetch').fetch({url:site+'redirect'});
+  writeFileSync(join(dir,'static-ready'),'');
+  await shell('web_fetch').fetch({url:site+'shell'});
+  assert.equal(shell('read_webpage'),undefined);
+  await assert.rejects(browser.execute({url:site+'redirect'}),/没有待渲染/);
   assert.equal(registry('继续查资料',both)('read_webpage'),undefined);
   assert.equal(registry('不用代码，读取网页正文',both)('read_webpage'),undefined);
   assert.ok(registry('请用浏览器打开网页',both)('read_webpage'));

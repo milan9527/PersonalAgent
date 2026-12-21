@@ -193,11 +193,15 @@ def fetch_public(url):
                     content = raw[:360000].decode(charset[1] if charset else "utf-8","replace")
                     title = re.search(r"<title[^>]*>(.*?)</title>",content,re.I|re.S)
                     page_title = html.unescape(title[1]).strip()[:240] if title else ""
-                    needs_render = kind=="html" and not content.strip()
+                    needs_render = False
                     if kind=="html" and content.strip():
                         from lxml import html as dom, etree
                         try:
                             document = dom.fromstring(content,parser=dom.HTMLParser(no_network=True))
+                            has_script = any(
+                                el.get("type","").lower().strip() in ("","module","text/javascript","application/javascript","text/ecmascript","application/ecmascript")
+                                for el in document.xpath("//script[@src or normalize-space()]")
+                            )
                             for el in document.xpath("//script|//style|//svg|//template|//noscript|//*[@hidden]"):
                                 el.drop_tree()
                             roots = document.xpath("//main") or document.xpath("//article") or document.xpath("//body")
@@ -207,7 +211,7 @@ def fetch_public(url):
                                     if attr not in ("href","alt","colspan","rowspan"): del el.attrib[attr]
                                 if el.get("href"): el.set("href",urljoin(url,el.get("href")))
                             visible = " ".join(root.text_content().split())
-                            needs_render = not visible or (len(visible)<300 and bool(re.search(
+                            needs_render = (not visible and has_script) or (len(visible)<300 and bool(re.search(
                                 r"enable javascript|javascript (?:is required|must be enabled)|^loading[. …]*$|正在加载|请启用.{0,3}javascript",
                                 visible,re.I)))
                             content = dom.tostring(root,encoding="unicode")

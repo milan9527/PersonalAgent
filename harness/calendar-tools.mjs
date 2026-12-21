@@ -207,7 +207,12 @@ function configure(ctx, dir, docs, browser) {
       },skill.name);
     }
     const visited = new Set();
-    const attemptedPages = [];
+    // Connect requested URLs to their final redirect target within this turn.
+    const renderTargets = new Map();
+    function clearRenderTarget(url) {
+      const target = renderTargets.get(url) || url;
+      for (const [alias, final] of renderTargets) if (final === target) renderTargets.delete(alias);
+    }
     const mode = browserMode(profile?.webRequest || '');
     const canFetch = !dir || Boolean(profile?.tools.web_fetch);
     const fetchFirst = profile && canFetch && mode === 'static';
@@ -226,9 +231,14 @@ function configure(ctx, dir, docs, browser) {
                 {cwd:process.env.PERSONAL_APP_ROOT,signal,timeout:22000,maxBuffer:900000});
               const page = JSON.parse(stdout);
               receipt = {status:page.status, url:page.url, title:page.title || page.url};
-              if (page.status === 'unavailable' || (page.status === 'ok' && page.needsRender)) {
-                for (const address of [url,page.url]) if (address && !attemptedPages.includes(address)) attemptedPages.push(address);
+              if (page.status === 'ok' && page.needsRender) {
+                renderTargets.set(url,page.url);
+                renderTargets.set(page.url,page.url);
+              } else {
+                clearRenderTarget(url);
+                if (page.url) clearRenderTarget(page.url);
               }
+              if (page.statusCode >= 400) throw new Error(`HTTP ${page.statusCode}：该来源无法提供正文，请使用其他来源。`);
               if (!page.body) throw new Error(page.message || '网页读取失败。');
               if (page.status === 'ok') visited.add(page.url);
               return {url:page.url,statusCode:page.statusCode,body:page.body,truncated:page.truncated};
@@ -240,24 +250,30 @@ function configure(ctx, dir, docs, browser) {
         });
       }
     }
-    registerExtension('code_interpreter','运行 Python、JavaScript 或 TypeScript，进行计算、程序执行和数据分析。',{
-      code:textField('要运行的代码'),language:{type:'string',enum:['python','javascript','typescript']}
+    registerExtension('code_interpreter','编写并实际运行 Python 程序，可读取公开网址、解析网页、批量处理数据或计算。返回程序输出或错误。也支持 JavaScript 和 TypeScript。',{
+      code:textField('要运行的代码'),language:{type:'string',enum:['python','javascript','typescript'],default:'python'}
     },['code']);
     for (const {name,description,parameters} of awsTools)
       registerExtension(name,description,parameters.properties,parameters.required);
     if (browser) {
       const readPage=async url=>{
+        clearRenderTarget(url);
         const {stdout}=await runFile('python',['-m','harness.web',url],{cwd:process.env.PERSONAL_APP_ROOT,timeout:55000,maxBuffer:180000});
         const page=JSON.parse(stdout);
-        if(page.status==='ok' && page.url?.startsWith('https://'))visited.add(page.url);
+        if(page.status==='ok' && page.url?.startsWith('https://')){
+          visited.add(page.url);
+          clearRenderTarget(page.url);
+        }
         return page;
       };
       const address = textField('HTTPS 地址');
-      if (fetchFirst) address.enum = attemptedPages;
       // Harness dispatch accepts only the exact definition offered to this model step.
-      const afterStaticRead = definition => attemptedPages.length ? definition : undefined;
-      if (mode !== 'off') tool('read_webpage','使用 AgentCore Browser 渲染公开网页，适用于指定浏览器或静态正文不足的页面。',{url:address},['url'],({url})=>{
-        if (fetchFirst && !attemptedPages.includes(url)) throw new Error('请先用 web_fetch 读取该网址。');
+      const afterStaticRead = definition => {
+        address.enum = [...renderTargets.keys()];
+        return renderTargets.size ? definition : undefined;
+      };
+      if (mode !== 'off') tool('read_webpage','使用 AgentCore Browser 渲染网页。已有足够信息就直接作答。仅在确需浏览器才能取得所需内容或用户指定浏览器时使用。',{url:address},['url'],({url})=>{
+        if (fetchFirst && !renderTargets.has(url)) throw new Error('该网址没有待渲染的正文。');
         return readPage(url);
       }, undefined, fetchFirst ? afterStaticRead : undefined);
       tool('suggest_merchant','整理购物或预订选项，在网页中交给用户前往商户办理。需先打开并核对商户页面。',

@@ -25,3 +25,8 @@ class WebFetchTest(unittest.TestCase):
     def test_script_only_page_offers_browser_even_with_a_title(self):
         page = self.fetch("<title>动态页面</title><body><div id='root'></div><script src='/app.js'></script></body>")
         self.assertTrue(page["needsRender"])
+
+    def test_empty_responses_and_metadata_do_not_request_rendering(self):
+        for markup in ("", "<body></body>", "<body><script type='application/ld+json'>{}</script></body>"):
+            with self.subTest(markup=markup):
+                self.assertFalse(self.fetch(markup)["needsRender"])

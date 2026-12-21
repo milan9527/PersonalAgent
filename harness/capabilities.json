@@ -164,7 +164,7 @@
     },
     {
       "name": "code_interpreter",
-      "description": "运行 Python、JavaScript 或 TypeScript，进行计算、程序执行和数据分析。",
+      "description": "编写并实际运行 Python 程序，可读取公开网址、解析网页、批量处理数据或计算。返回程序输出或错误。也支持 JavaScript 和 TypeScript。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -178,7 +178,8 @@
               "python",
               "javascript",
               "typescript"
-            ]
+            ],
+            "default": "python"
           }
         },
         "required": [
@@ -323,7 +324,7 @@
     },
     {
       "name": "read_webpage",
-      "description": "使用 AgentCore Browser 渲染公开网页，适用于指定浏览器或静态正文不足的页面。",
+      "description": "使用 AgentCore Browser 渲染网页。已有足够信息就直接作答。仅在确需浏览器才能取得所需内容或用户指定浏览器时使用。",
       "parameters": {
         "type": "object",
         "properties": {
