@@ -14,7 +14,7 @@ function route(){
   const view=Object.hasOwn(labels,wanted)&&(wanted!=='admin'||admin)&&(!resourceViews.includes(wanted)||online)&&(wanted!=='chat'||hasAssistant)?wanted:online?'home':'calendar';
   document.body.dataset.view=view;document.title=labels[view]+' · 个人助理';
   $('#page-title').textContent=$('#breadcrumb').textContent=labels[view];
-  for(const el of document.querySelectorAll('#main-navigation [data-to]')){
+  for(const el of document.querySelectorAll('#main-navigation [data-to], #notifications-open')){
     if(el.dataset.to===view)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
   }
   closeMenu();document.dispatchEvent(new CustomEvent('workspace:view',{detail:view}));window.scrollTo({top:0});

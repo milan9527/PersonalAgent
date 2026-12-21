@@ -158,26 +158,58 @@ export function accounts(user,addDrafts) {
       const {latest}=await api('briefs',{op:'status'});
       if(latest&&document.body.dataset.view==='briefs')localStorage.setItem(briefKey,latest.created);
       briefNotice.hidden=!latest||localStorage.getItem(briefKey)===latest.created;
-      if(latest)briefNotice.textContent=latest.day+' 晨报';
+      if(latest){
+        const label=latest.day+' 晨报';
+        briefNotice.querySelector('span').textContent=label;
+        briefNotice.setAttribute('aria-label','查看 '+label);
+      }
     }catch{briefNotice.hidden=true;}
   }
   notifyBrief();setInterval(notifyBrief,60000);
   const panel=$('#resource-panel');
   const feedback=$('#resource-feedback');
   let selected=null, revision=0, findItem=null;
-  const bell=$('#notifications-open'), badge=$('#notifications-unread');
-  let notificationState;
+  const bell=$('#notifications-open'), noticeNav=$('#notifications-nav');
+  const badges=[$('#notifications-unread'),$('#notifications-nav-unread')];
+  const toast=$('#notification-toast'), announcement=$('#notification-announcement');
+  let notificationState,toastTimer;
+  function dismissToast(){
+    clearTimeout(toastTimer);
+    toast.hidden=true;
+  }
+  function expireToast(){
+    clearTimeout(toastTimer);
+    if(!toast.contains(document.activeElement))toastTimer=setTimeout(dismissToast,9000);
+  }
+  $('#dismiss-notification-toast').onclick=()=>{
+    dismissToast();
+    bell.focus();
+  };
+  toast.addEventListener('focusin',()=>clearTimeout(toastTimer));
+  toast.addEventListener('focusout',event=>{
+    if(!toast.contains(event.relatedTarget))toastTimer=setTimeout(dismissToast,9000);
+  });
   function updateNotifications(state){
+    if(notificationState&&BigInt(state.latest)<BigInt(notificationState.latest))return false;
     notificationState=state;
-    bell.hidden=false;badge.hidden=!state.unread;
-    badge.textContent=state.unread>99?'99+':String(state.unread);
-    bell.setAttribute('aria-label',state.unread?'个人通知，'+state.unread+' 条未读':'个人通知');
+    const label=state.unread?'个人通知，'+state.unread+' 条未读':'个人通知';
+    for(const entry of [bell,noticeNav])entry.setAttribute('aria-label',label);
+    for(const badge of badges){
+      badge.hidden=!state.unread;
+      badge.textContent=state.unread>99?'99+':String(state.unread);
+    }
+    return true;
   }
   bell.hidden=false;
   watchNotifications(state=>{
-    const arrived=notificationState&&notificationState.latest!==state.latest;
+    const arrived=notificationState&&BigInt(state.latest)>BigInt(notificationState.latest);
     const changed=arrived||notificationState&&notificationState.unread!==state.unread;
-    updateNotifications(state);
+    if(!updateNotifications(state))return;
+    if(arrived&&state.unread&&selected!=='notifications'){
+      toast.hidden=false;
+      announcement.textContent='收到新的个人通知，当前有 '+state.unread+' 条未读。';
+      expireToast();
+    }else if(!state.unread)dismissToast();
     if(changed&&selected==='notifications')show('notifications',true);
     if(arrived&&selected==='routines')show('routines',true);
   });
@@ -342,6 +374,7 @@ export function accounts(user,addDrafts) {
     } catch(error){if(n===revision)feedback.textContent=error.message;}
   }
   document.addEventListener('workspace:view',e=>{
+    if(e.detail==='notifications')dismissToast();
     if(resourceViews.includes(e.detail))show(e.detail);
     else {selected=null;revision++;}
   });
