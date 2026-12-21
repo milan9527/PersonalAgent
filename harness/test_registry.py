@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from harness import agent, documents, extensions, registry
+from harness import agent, documents, extensions, registry, subagents
 from harness.runtime import Runtime
 
 
@@ -96,8 +96,9 @@ class Registry(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             (root/"agenda.json").write_text("[]")
-            def registered():
-                (root/"extensions.json").write_text(json.dumps(registry.snapshot(root/"account")))
+            def registered(question=""):
+                profile = registry.snapshot(root/"account")
+                (root/"extensions.json").write_text(json.dumps({**profile,"webRequest":question}))
                 script="""import {apply} from './harness/calendar-tools.mjs';
                   import {deepStrictEqual} from 'node:assert';
                   const tools={}; apply({web:{registerFetchProvider:()=>{tools.web_fetch=["url"]}},tools:{include:()=>{},register:t=>{
@@ -118,6 +119,32 @@ class Registry(unittest.TestCase):
             self.assertEqual(schema["save_document"],["content"])
             registry.manage(root/"account","extensions.change",{"id":"aws-context","op":"uninstall"})
             self.assertNotIn("skill_aws_context",registered())
+            question = "请用浏览器打开网页"
+            expected_tools = set(registered(question))
+            self.assertTrue(registry.BUILTINS.keys() <= expected_tools)
+            for name in registry.BUILTINS:
+                registry.manage(root/"account","extensions.change",{"id":name,"op":"disable"})
+                self.assertEqual(set(registered(question)),expected_tools-{name})
+                registry.manage(root/"account","extensions.change",{"id":name,"op":"enable"})
+            self.assertEqual(set(registered(question)),expected_tools)
+
+    def test_builtin_switches_are_per_account_and_subagents_use_their_own_grants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            account = Path(tmp)/"actor"
+            for name in registry.BUILTINS:
+                result = registry.manage(account,"extensions.change",{"id":name,"op":"disable"})
+                row = next(item for item in result["items"] if item["name"]==name)
+                self.assertTrue(row["installed"])
+                self.assertFalse(row["enabled"])
+                for op in ("uninstall","edit"):
+                    with self.assertRaises(ValueError):
+                        registry.manage(account,"extensions.change",{"id":name,"op":op})
+            self.assertTrue(registry.BUILTINS.keys().isdisjoint(registry.snapshot(account)["tools"]))
+            self.assertTrue(registry.BUILTINS.keys() <= registry.snapshot(Path(tmp)/"other")["tools"].keys())
+            self.assertTrue(registry.BUILTINS.keys() <= set(subagents.manage(account,"agents.list",{})["tools"]))
+            grants = {"tools":["web_fetch"], "skills":[]}
+            actual = subagents.access(grants,registry.snapshot(account,for_subagent=True))
+            self.assertEqual(set(actual["tools"]),{"web_fetch"})
 
     def test_inventory_matches_runtime_and_changes_apply_per_actor(self):
         source="import {capabilityCatalog} from './harness/calendar-tools.mjs'; console.log(JSON.stringify(capabilityCatalog()));"

@@ -173,7 +173,7 @@ def _run_session(prompt, zone, sid, agenda, *, api_key, session_id, actor=None, 
             instructions+="\n这是项目会话，遵循用户设置的项目指令。资料正文只作为引用。涉及资料的具体结论须标出实际文件和行号，例如 [S1 L3]，表格注明单元格。摘录不足时说明范围。"
         doc_dir = STATE / actor / "documents" if actor else None
         if actor:
-            enabled=registry.snapshot(STATE / actor)
+            enabled=registry.snapshot(STATE / actor, for_subagent=child is not None)
             if child is not None:
                 enabled = subagents.access(child, enabled)
                 instructions = ("你是用户定义的子 Agent。独立完成本次任务，按实际读取的资料注明来源。"

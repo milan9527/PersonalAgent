@@ -22,6 +22,7 @@ CloudFront 通过 OAC 读取私有 S3 中的前端资源。API 请求经 API Gat
 
 - 新建、继续或删除**历史会话**，查看执行进度。在会话顶部可切换当前区域的 Bedrock 对话模型，已有上下文会随会话继续。助理自动从对话中提取偏好、事实和情节，用户可以查看、更正或删除这些记忆。
 - 在**项目空间**保存固定指令和参考资料，检索 PDF 和 Office 文档，生成 Word、Excel 和 PowerPoint 文件。
+- 在「工具与技能 → 内置工具」逐项启用或停用主 Agent 的五个内置工具，下一轮对话生效。子 Agent 的工具在「我的 Agent」中单独授权。
 - 用 AgentCore Web Search 搜索，使用 DeepSeek Harness 内置 Web Fetch 直接读取公开网页和文档，需要计算或运行程序时调用 Code Interpreter。需要渲染时可用 Browser 补读同一网址，也可以点名使用浏览器。通过 AgentCore Gateway 检索 Bedrock 共享知识库。可按账号安装、编辑或卸载 A 股行情、AWS MCP 等工具与技能。主助手和子 Agent 优先调用与任务匹配且已启用的技能。例如，A 股财报走 a-stock-data 的数据接口，AWS Context 用法先查 aws-context 技能指南。技能覆盖不足时，再用搜索或浏览器补查。
 - 安排日程和后台任务，通过每日晨报跟进邮件与目标。支持网易 163、QQ、Hotmail、Outlook 等邮箱，也可通过微信服务号、企业微信或飞书与助理私聊。
 

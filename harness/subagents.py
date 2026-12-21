@@ -73,7 +73,7 @@ def manage(folder, action, body):
     if action == "agents.mentions":
         return {"items":[{"id":item["id"], "name":item["name"], "description":item["instructions"][:100]}
                          for item in profiles(folder).values() if item["mode"] != "off"]}
-    enabled = registry.snapshot(folder)
+    enabled = registry.snapshot(folder, for_subagent=True)
     tools = sorted(READ_TOOLS.intersection(enabled["tools"]))
     skills = sorted(enabled["skills"])
     if action == "agents.list":

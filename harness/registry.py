@@ -9,6 +9,7 @@ CATALOG = json.loads((ROOT/"capabilities.json").read_text())
 ITEMS = {row["name"]:(kind,row) for kind,rows in CATALOG.items() for row in rows}
 CORE = {"read_webpage":"Browser", "code_interpreter":"Code Interpreter", "search_web":"Web Search",
         "search_knowledge_base":"Knowledge Base"}
+BUILTINS = {**CORE, "web_fetch":"DeepSeek Harness Web Fetch"}
 BASIC = {
     "web_fetch":"DeepSeek Harness Web Fetch",
     "list_documents":"列出文件", "search_documents":"搜索文件", "read_document":"阅读文件",
@@ -23,8 +24,8 @@ def config(folder):
 
 
 def entry(name, changes):
-    if name in CORE or name=="web_fetch":
-        return {"installed":True, "enabled":True}
+    if name in BUILTINS:
+        return {"installed":True, "enabled":changes.get(name,{}).get("enabled",True)}
     default = name in BASIC
     if name in ("a_stock_quote", "a_stock_kline"):
         skill = changes.get("a-stock-data", {})
@@ -34,12 +35,13 @@ def entry(name, changes):
     return state
 
 
-def snapshot(folder):
+def snapshot(folder, *, for_subagent=False):
     changes = config(folder)
     enabled = {"skills":{}, "tools":{}}
     for name,(kind,_) in ITEMS.items():
         item = entry(name,changes)
-        if item["installed"] and item["enabled"]:
+        # Built-ins are always installed. Each sub-agent has its own grant list.
+        if item["installed"] and (item["enabled"] or (for_subagent and name in BUILTINS)):
             enabled[kind][name] = {k:v for k,v in item.items() if k not in ("installed","enabled")}
             if name in CORE:
                 enabled[kind][name]["builtin"] = CORE[name]
@@ -54,10 +56,9 @@ def listing(changes):
         row = {**base,**entry(name,changes)}
         row.pop("content",None)
         row["kind"] = "skill" if kind=="skills" else "tool"
-        row["builtin"] = CORE.get(name,"")
+        row["builtin"] = BUILTINS.get(name,"")
         row["basic"] = BASIC.get(name,"")
         row["origin"] = "harness" if name=="web_fetch" else "agentcore" if name in CORE else "custom"
-        if name=="web_fetch":row["builtin"]="DeepSeek Harness Web Fetch"
         rows.append(row)
     return {"items":rows}
 
@@ -96,14 +97,16 @@ def manage(folder,action,body):
         if kind=="skills" and item["installed"]:
             return {"content":item.get("content") if "content" in item else (ROOT/"skills"/name/"SKILL.md").read_text()}
         return {}
-    if action!="extensions.change" or name in CORE or name=="web_fetch":
-        raise ValueError("内置工具固定启用。")
+    if action!="extensions.change":
+        raise ValueError("未知的扩展操作。")
+    op = body.get("op")
+    if name in BUILTINS and op not in ("enable","disable"):
+        raise ValueError("内置工具支持启用和停用。")
     folder.mkdir(parents=True,exist_ok=True,mode=0o700)
     with (folder/".extensions.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         changes=config(folder)
         item=entry(name,changes)
-        op=body.get("op")
         if op=="install":
             if not item["installed"]:
                 item={"installed":True,"enabled":True}
