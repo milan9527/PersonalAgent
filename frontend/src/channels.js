@@ -1,3 +1,5 @@
+import {mcpExample, parseMcpImport} from './mcp-import.js';
+
 const platforms = {
   wechat:{name:'微信服务号',icon:'wechat',description:'在服务号会话中提问，通过客服消息接收回复。',steps:'在微信开发者平台配置服务器 URL，选择 XML 和安全模式。服务号需具备客服消息权限，并按平台要求配置出口 IP 白名单。',docs:'https://developers.weixin.qq.com/doc/service/guide/dev/push/',fields:{appId:'AppID',appSecret:'AppSecret',token:'Token',aesKey:'EncodingAESKey'}},
   wecom:{name:'企业微信',icon:'people-fill',description:'通过企业自建应用与助理私聊。',steps:'在自建应用的「接收消息」中设置 URL、Token 和 EncodingAESKey，配置应用可见范围及可信 IP。',docs:'https://developer.work.weixin.qq.com/document/path/90930',fields:{corpId:'企业 ID（CorpID）',agentId:'应用 AgentId',appSecret:'应用 Secret',token:'Token',aesKey:'EncodingAESKey'}},
@@ -23,9 +25,23 @@ async function renderMcp(container,api){
     row.append(input);form.append(row);
   }
   const submit=el('button','连接并读取工具','primary');form.append(submit);
-  container.append(el('h2','自定义 MCP'),el('p','连接 Streamable HTTP 服务，选中工具并保存后，助理可在对话中调用。'),info,add,list);
-  let id=crypto.randomUUID();
+  const importer=el('details'),importForm=el('form',null,'channel-form'),importLabel=el('label','MCP 配置（JSON）');
+  const input=Object.assign(el('textarea'),{rows:9,required:true,maxLength:128000,placeholder:mcpExample,
+    spellcheck:false,autocomplete:'off'});
+  const importButton=el('button','导入并读取工具','primary');
+  const report=el('p',null,'channel-feedback'),issues=el('ul',null,'mcp-import-issues');
+  report.setAttribute('role','status');issues.hidden=true;
+  importLabel.append(input);importForm.append(importLabel,importButton);
+  importer.append(el('summary','导入 MCP JSON'),
+    el('p','粘贴包含 mcpServers 或 servers 的配置。支持公开 HTTPS Streamable HTTP 地址和可选 Bearer Token。'),
+    importForm,report,issues);
+  container.append(el('h2','自定义 MCP'),el('p','连接 Streamable HTTP 服务，选中工具并保存后，助理可在对话中调用。'),info,add,importer,list);
+  let id=crypto.randomUUID(),saved=[],busy=false;
+  function setBusy(value){
+    busy=value;submit.disabled=value;importButton.disabled=value;input.readOnly=value;
+  }
   function render(result){
+    saved=result.items;
     list.replaceChildren();
     for(const row of result.items){
       const card=el('section',null,'mcp-connection'),head=el('div',null,'channel-head');
@@ -42,7 +58,12 @@ async function renderMcp(container,api){
         if(tool.description)title.append(el('small',tool.description));
         choice.append(check,title);detail.append(choice);options.push([check,tool.name]);
       }
-      const update=(op,extra={})=>api('mcp',{action:'mcp.'+op,id:row.id,revision:row.revision,...extra});
+      const update=async(op,extra={})=>{
+        if(busy)throw new Error('MCP 连接正在更新，请稍候。');
+        setBusy(true);
+        try{return await api('mcp',{action:'mcp.'+op,id:row.id,revision:row.revision,...extra});}
+        finally{setBusy(false);}
+      };
       const buttons=el('div',null,'toolbar');
       buttons.append(action('保存权限',async()=>{
         render(await update('configure',{enabled:enabled.checked,tools:options.filter(([check])=>check.checked).map(([,name])=>name)}));
@@ -56,19 +77,59 @@ async function renderMcp(container,api){
     }
   }
   form.onsubmit=async event=>{
-    event.preventDefault();submit.disabled=true;info.textContent='正在连接并读取工具…';
+    event.preventDefault();if(busy)return;
+    setBusy(true);info.textContent='正在连接并读取工具…';
     try{
       render(await api('mcp',{action:'mcp.add',id,...Object.fromEntries(new FormData(form))}));
       form.reset();add.open=false;id=crypto.randomUUID();
       info.textContent='连接成功。展开连接，选择要授权的工具。';
       list.firstElementChild?.querySelector('summary')?.focus();
     }catch(error){info.textContent=error.message;}
-    finally{submit.disabled=false;}
+    finally{setBusy(false);}
   };
+  importForm.onsubmit=async event=>{
+    event.preventDefault();if(busy)return;
+    issues.replaceChildren();issues.hidden=true;
+    let batch;
+    try{batch=parseMcpImport(input.value);}
+    catch(error){report.textContent=error.message;return;}
+    setBusy(true);
+    let imported=0,skipped=0;
+    const failed=[];
+    try{
+      for(const entry of batch.connections){
+        report.textContent=`正在处理 ${imported+skipped+failed.length+1} / ${batch.connections.length} 个连接…`;
+        try{
+          if(entry.error)throw new Error(entry.error);
+          const {name,url}=entry.config;
+          const existing=saved.find(row=>row.name.toLowerCase()===name.toLowerCase());
+          if(existing){
+            if(new URL(existing.url).href!==new URL(url).href)throw new Error('同名连接使用了其他地址，请改名后导入。');
+            skipped++;
+            continue;
+          }
+          render(await api('mcp',{action:'mcp.add',id:crypto.randomUUID(),...entry.config}));
+          imported++;
+        }catch(error){
+          failed.push([entry.key,entry.spec]);
+          issues.append(el('li',(entry.name||'未命名连接')+' · '+error.message));
+        }
+      }
+      issues.hidden=!failed.length;
+      report.textContent=[
+        imported&&`已导入 ${imported} 个连接，请在下方授权工具`,
+        skipped&&`${skipped} 个已存在并保留原配置`,
+        failed.length&&`${failed.length} 个未导入`
+      ].filter(Boolean).join('。')+'。';
+      input.value=failed.length?JSON.stringify({[batch.format]:Object.fromEntries(failed)},null,2):'';
+    }finally{setBusy(false);}
+  };
+  setBusy(true);
   try{
     const result=await api('mcp',{action:'mcp.list'});
     render(result);info.textContent=result.items.length?'':'尚未连接 MCP 服务。';
   }catch(error){info.textContent=error.message;}
+  finally{setBusy(false);}
 }
 export async function renderChannels(container,api,admin){
   const mcp=el('article',null,'channel-card mcp-card');
