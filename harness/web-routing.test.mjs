@@ -62,6 +62,7 @@ test('native Web Fetch gates Browser per URL, turn and role', async t => {
   assert.equal(registry('不用代码，读取网页正文',both)('read_webpage'),undefined);
   assert.ok(registry('请用浏览器打开网页',both)('read_webpage'));
   assert.equal(registry('不要用浏览器',both)('read_webpage'),undefined);
+  assert.equal(registry('请运行 Python，不需要调用browser',both)('read_webpage'),undefined);
   assert.ok(registry('读取网页',['read_webpage'])('read_webpage'));
   assert.equal(registry('请用浏览器打开网页',['code_interpreter'])('read_webpage'),undefined);
 });

@@ -13,7 +13,7 @@ export const inject = ['tools'];
 const textField = description => ({ type: 'string', description });
 
 function browserMode(question) {
-  if (/(?:不要|不用|禁止|无需|别).{0,8}(?:浏览器|browser)|(?:without|avoid|do not use|don't use) (?:the |a )?browser/i.test(question)) return 'off';
+  if (/(?:不要|不用|不需要|不必|不使用|避免|禁止|无需|别).{0,8}(?:浏览器|browser)|(?:without|avoid|do not use|don't use|no need to use) (?:the |a )?browser/i.test(question)) return 'off';
   if (/(?:用|使用|通过|调用|打开)\s*(?:AgentCore\s*)?(?:浏览器|browser)|(?:用|需要|必须).{0,8}(?:JS|JavaScript)\s*渲染|(?:use|using|with|in) (?:a |the |agentcore )?browser/i.test(question)) return 'direct';
   return 'static';
 }
