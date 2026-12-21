@@ -192,6 +192,8 @@ def fetch_public(url):
                     charset = re.search(r'charset=["\']?([\w.-]+)',mime)
                     content = raw[:360000].decode(charset[1] if charset else "utf-8","replace")
                     title = re.search(r"<title[^>]*>(.*?)</title>",content,re.I|re.S)
+                    page_title = html.unescape(title[1]).strip()[:240] if title else ""
+                    needs_render = kind=="html" and not content.strip()
                     if kind=="html" and content.strip():
                         from lxml import html as dom, etree
                         try:
@@ -204,11 +206,17 @@ def fetch_public(url):
                                 for attr in list(el.attrib):
                                     if attr not in ("href","alt","colspan","rowspan"): del el.attrib[attr]
                                 if el.get("href"): el.set("href",urljoin(url,el.get("href")))
+                            visible = " ".join(root.text_content().split())
+                            needs_render = not visible or (len(visible)<300 and bool(re.search(
+                                r"enable javascript|javascript (?:is required|must be enabled)|^loading[. …]*$|正在加载|请启用.{0,3}javascript",
+                                visible,re.I)))
                             content = dom.tostring(root,encoding="unicode")
+                            if page_title:
+                                content = "<p>页面标题："+html.escape(page_title)+"</p>"+content
                         except (ValueError,etree.ParserError):
                             pass
                     outcome = "ok" if 200<=status<300 else "restricted" if status in (401,403,429) else "unavailable"
-                    return {"status":outcome,"statusCode":status,"url":url,"title":html.unescape(title[1]).strip()[:240] if title else url,
+                    return {"status":outcome,"statusCode":status,"url":url,"title":page_title or url,"needsRender":needs_render,
                             "body":{"kind":kind,"content":content},"truncated":len(raw)>360000}
                 finally:
                     response.close()

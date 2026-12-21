@@ -226,7 +226,7 @@ function configure(ctx, dir, docs, browser) {
                 {cwd:process.env.PERSONAL_APP_ROOT,signal,timeout:22000,maxBuffer:900000});
               const page = JSON.parse(stdout);
               receipt = {status:page.status, url:page.url, title:page.title || page.url};
-              if (page.status !== 'invalid' && page.status !== 'restricted') {
+              if (page.status === 'unavailable' || (page.status === 'ok' && page.needsRender)) {
                 for (const address of [url,page.url]) if (address && !attemptedPages.includes(address)) attemptedPages.push(address);
               }
               if (!page.body) throw new Error(page.message || '网页读取失败。');

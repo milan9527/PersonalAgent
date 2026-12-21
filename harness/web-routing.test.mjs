@@ -18,7 +18,7 @@ test('native Web Fetch gates Browser per URL, turn and role', async t => {
   writeFileSync(join(dir,'harness/web.py'), [
     'import sys,json',
     'u=sys.argv[-1]',
-    'print(json.dumps({"url":u,"status":"restricted" if u.endswith("/restricted") else "unavailable","statusCode":403,"body":{"kind":"text","content":"fixture"}}))'
+    'print(json.dumps({"url":u,"status":"restricted" if u.endswith("/restricted") else "ok" if u.endswith(("/ok","/shell")) else "unavailable","needsRender":u.endswith("/shell"),"statusCode":403,"body":{"kind":"text","content":"fixture"}}))'
   ].join('\n'));
   function registry(question, names) {
     const definitions = new Map(), includes = [];
@@ -31,6 +31,11 @@ test('native Web Fetch gates Browser per URL, turn and role', async t => {
   const urls = ['https://example.com/data','https://example.com/other','https://example.com/restricted'];
   const turn = registry('具体怎么实现的', both);
   assert.equal(turn('read_webpage'),undefined);
+  await turn('web_fetch').fetch({url:'https://example.com/ok'});
+  assert.equal(turn('read_webpage'),undefined);
+  const shell = registry('读取网页',both);
+  await shell('web_fetch').fetch({url:'https://example.com/shell'});
+  assert.deepEqual(shell('read_webpage').parameters.properties.url.enum,['https://example.com/shell']);
   await turn('web_fetch').fetch({url:urls[2]});
   assert.equal(turn('read_webpage'),undefined);
   await turn('web_fetch').fetch({url:urls[0]});
