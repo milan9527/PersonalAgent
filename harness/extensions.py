@@ -261,6 +261,11 @@ def interpret(code, language="python"):
 
 
 def dispatch(tool, args):
+    if tool == "code_interpreter" and "url" in args:
+        if "code" in args or not os.getenv("CODE_INTERPRETER_ID"):
+            raise ValueError("请使用已联网的解释器并单独提供网址。")
+        from harness.web import interpreter_page
+        return interpreter_page(args["url"])
     if tool=="search_knowledge_base":return search_knowledge(**args)
     memory_ops={"save_memory":"save","recall_memories":"search","update_memory":"update","forget_memory":"delete"}
     if tool in memory_ops:

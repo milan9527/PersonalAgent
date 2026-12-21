@@ -1,4 +1,4 @@
-"""Read the main content of a public page in a disposable AgentCore Browser."""
+"""Read public pages in AgentCore Code Interpreter or render them with Browser."""
 import ipaddress
 import json
 import os
@@ -21,6 +21,73 @@ def public_url(url):
     addresses = socket.getaddrinfo(target.hostname,443,type=socket.SOCK_STREAM)
     if not all(ipaddress.ip_address(x[4][0]).is_global for x in addresses):
         raise ValueError("需要公开 HTTPS 网页。")
+
+
+def static_page(url):
+    """Runs inside AgentCore Code Interpreter's public sandbox."""
+    from bs4 import BeautifulSoup
+    from urllib.error import HTTPError
+    from urllib.parse import urljoin
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    class PublicRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            public_url(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    try:
+        public_url(url)
+        request = Request(url, headers={"User-Agent":"PersonalAgent/1.0", "Accept":"text/html, application/json, text/plain, */*;q=0.2"})
+        with build_opener(PublicRedirect()).open(request, timeout=10) as response:
+            final = response.geturl()
+            mime = response.headers.get_content_type()
+            charset = response.headers.get_content_charset()
+            raw = response.read(500_001)
+    except ValueError:
+        return {"status":"invalid", "message":"需要公开 HTTPS 网址。"}
+    except HTTPError as error:
+        return {"status":"restricted" if error.code in (401,403,429) else "unavailable", "message":f"HTTP {error.code}"}
+    incomplete = len(raw) > 500_000
+    raw = raw[:500_000]
+    links = []
+    title = final
+    if mime in ("text/html","application/xhtml+xml"):
+        soup = BeautifulSoup(raw, "html.parser", from_encoding=charset)
+        if soup.title:
+            title = soup.title.get_text(" ", strip=True)[:240] or title
+        root = soup.find("main") or soup.find("article") or soup.body or soup
+        for hidden in root.select("script, style, template, noscript, svg, [hidden]"):
+            hidden.decompose()
+        for tag in root.find_all("a", href=True):
+            address = urljoin(final, tag["href"])
+            label = tag.get_text(" ", strip=True)
+            if label and address.startswith("https://") and len(address) <= 480:
+                links.append({"title":label[:90],"url":address})
+                if len(links) == 8:
+                    break
+        text = root.get_text(" ", strip=True)
+    elif mime.startswith("text/") or mime.endswith(("json","xml")):
+        text = raw.decode(charset or "utf-8", errors="replace").strip()
+    else:
+        return {"status":"unavailable","url":final,"message":"该响应未提供网页文本。"}
+    return {"status":"ok" if text else "unavailable", "url":final, "title":title, "text":text[:6500],
+            "links":links, "truncated":incomplete or len(text)>6500}
+
+
+def interpreter_page(url):
+    import inspect
+    from harness.extensions import interpret
+    if not isinstance(url,str) or len(url)>2048 or not url.startswith("https://"):
+        return {"status":"invalid","message":"需要公开 HTTPS 网址。"}
+    code = ("import ipaddress, json, socket\nfrom urllib.parse import urlparse\n" + inspect.getsource(public_url)
+            + "\n" + inspect.getsource(static_page) + f"\nprint(json.dumps(static_page({url!r}), ensure_ascii=False))")
+    try:
+        result = interpret(code)
+        if result["status"] == "ok" and not result["truncated"]:
+            return json.loads(result["output"])
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return {"status":"unavailable","message":"解释器未能读取该页面。"}
 
 
 def browse(url):

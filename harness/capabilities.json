@@ -147,7 +147,7 @@
     },
     {
       "name": "code_interpreter",
-      "description": "在独立的 AgentCore Code Interpreter 会话中执行计算或数据分析代码。使用 print 或 console.log 输出结果。",
+      "description": "读取公开网页或运行代码。普通网页、官方文档、搜索结果和之前引用的网址用 url；计算或执行程序用 code。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -162,11 +162,13 @@
               "javascript",
               "typescript"
             ]
+          },
+          "url": {
+            "type": "string",
+            "description": "要读取的公开 HTTPS 网页，返回正文和链接。url 和 code 二选一。"
           }
         },
-        "required": [
-          "code"
-        ],
+        "required": [],
         "additionalProperties": false
       }
     },
@@ -306,7 +308,7 @@
     },
     {
       "name": "read_webpage",
-      "description": "使用 AgentCore Browser 打开公开 HTTPS 页面，返回标题、正文及页面链接，可继续打开链接。",
+      "description": "使用 AgentCore Browser 渲染公开网页，适用于指定浏览器或静态正文不足的页面。",
       "parameters": {
         "type": "object",
         "properties": {

@@ -12,6 +12,12 @@ export const inject = ['tools'];
 
 const textField = description => ({ type: 'string', description });
 
+function browserMode(question) {
+  if (/(?:不要|不用|禁止|无需|别).{0,8}(?:浏览器|browser)|(?:without|avoid|do not use|don't use) (?:the |a )?browser/i.test(question)) return 'off';
+  if (/(?:用|使用|通过|调用|打开)\s*(?:AgentCore\s*)?(?:浏览器|browser)|(?:用|需要|必须).{0,8}(?:JS|JavaScript)\s*渲染|(?:use|using|with|in) (?:a |the |agentcore )?browser|(?:不要|禁止|不用).{0,6}(?:解释器|代码|python)|without (?:code|python)/i.test(question)) return 'direct';
+  return 'static';
+}
+
 async function callExtension(name, args) {
   const root = process.env.PERSONAL_APP_ROOT;
   // Reading packaged guides and fetching public quotes need only the standard
@@ -59,7 +65,7 @@ function configure(ctx, dir, docs, browser) {
   })) : skills;
   const activeTools = [];
   const drafts = [];
-  function tool(name, description, properties, required, execute, skillName) {
+  function tool(name, description, properties, required, execute, skillName, offer) {
     if (profile && !skillName && !Object.hasOwn(profile.tools,name)) return;
     const options = profile?.tools[name] || {};
     const defaults = options.defaults || {};
@@ -94,7 +100,12 @@ function configure(ctx, dir, docs, browser) {
         }
       }
     };
-    ctx.tools.register(definition);
+    if (offer) {
+      ctx.tools.include({
+        get: key => key === name ? offer(definition) : undefined,
+        getAll: () => { const available = offer(definition); return available ? [available] : []; }
+      });
+    } else ctx.tools.register(definition);
     return definition.execute;
   }
   if (profile?.delegates?.length && process.env.PERSONAL_DELEGATE_URL) {
@@ -195,20 +206,43 @@ function configure(ctx, dir, docs, browser) {
         return {...method,...data,sources:data.status === 'ok' && data.source ? [{url:data.source,title:'腾讯行情 · '+data.symbol}] : []};
       },skill.name);
     }
-    registerExtension('code_interpreter','在独立的 AgentCore Code Interpreter 会话中执行计算或数据分析代码。使用 print 或 console.log 输出结果。',{
-      code:textField('要在沙箱中运行的代码，最多 16000 字符'),language:{type:'string',enum:['python','javascript','typescript']}
-    },['code']);
+    const visited = new Set();
+    const attemptedPages = new Set();
+    const mode = browserMode(profile?.webRequest || '');
+    const online = !dir || Boolean(process.env.CODE_INTERPRETER_ID);
+    const codeFirst = profile && online && Object.hasOwn(profile.tools,'code_interpreter') && mode === 'static';
+    const codeParams = {code:textField('要在沙箱中运行的代码，最多 16000 字符'),language:{type:'string',enum:['python','javascript','typescript']}};
+    if (online) codeParams.url = textField('要读取的公开 HTTPS 网页，返回正文和链接。url 和 code 二选一。');
+    tool('code_interpreter', online ? '读取公开网页或运行代码。普通网页、官方文档、搜索结果和之前引用的网址用 url；计算或执行程序用 code。' : '在 AgentCore 沙箱中运行计算和分析代码。',
+      codeParams, online ? [] : ['code'], async args => {
+        if (!Object.hasOwn(args,'url')) return callExtension('code_interpreter',args);
+        if (Object.hasOwn(args,'code')) throw new Error('请分别调用网页读取和程序执行。');
+        const page = await callExtension('code_interpreter',args);
+        if (page.status !== 'invalid' && page.status !== 'restricted') {
+          attemptedPages.add(args.url);
+          if (page.url) attemptedPages.add(page.url);
+        }
+        if (page.status === 'ok') visited.add(page.url);
+        return page;
+      });
     for (const {name,description,parameters} of awsTools)
       registerExtension(name,description,parameters.properties,parameters.required);
     if (browser) {
-      const visited=new Set();
       const readPage=async url=>{
         const {stdout}=await runFile('python',['-m','harness.web',url],{cwd:process.env.PERSONAL_APP_ROOT,timeout:55000,maxBuffer:180000});
         const page=JSON.parse(stdout);
         if(page.status==='ok' && page.url?.startsWith('https://'))visited.add(page.url);
         return page;
       };
-      tool('read_webpage','使用 AgentCore Browser 打开公开 HTTPS 页面，返回标题、正文及页面链接，可继续打开链接。',{url:textField('HTTPS 地址')},['url'],({url})=>readPage(url));
+      function afterStaticRead(definition) {
+        if (!attemptedPages.size) return undefined;
+        const url = {type:'string',enum:[...attemptedPages]};
+        return {...definition, parameters:{...definition.parameters,properties:{url}}};
+      }
+      if (mode !== 'off') tool('read_webpage','使用 AgentCore Browser 渲染公开网页，适用于指定浏览器或静态正文不足的页面。',{url:textField('HTTPS 地址')},['url'],({url})=>{
+        if (codeFirst && !attemptedPages.has(url)) throw new Error('请先用 code_interpreter 的 url 参数读取该网址。');
+        return readPage(url);
+      }, undefined, codeFirst ? afterStaticRead : undefined);
       tool('suggest_merchant','整理购物或预订选项，在网页中交给用户前往商户办理。需先打开并核对商户页面。',
         {title:textField('商户及商品或预订项目'),url:textField('本轮已读取的商家 HTTPS 最终地址'),details:textField('根据页面提供时间、价格、币种或其他待商户确认的信息')},
         ['title','url','details'],({title,url,details})=>{
