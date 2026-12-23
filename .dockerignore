@@ -41,3 +41,4 @@
 
 !backend/routines.py
 !backend/notifications.py
+!backend/identity.py

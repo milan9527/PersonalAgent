@@ -1,4 +1,4 @@
-"""Personal app API on ECS. The ECS task role invokes AgentCore using SigV4."""
+"""Personal app API on ECS. AgentCore Identity supplies production invocation tokens."""
 import concurrent.futures
 import hmac
 import json
@@ -81,6 +81,11 @@ def invoke(payload, session_id, on_progress=None):
                       "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id": session_id})
         with urlopen(req, timeout=timeout) as res:
             return read_runtime(res, res.headers.get("Content-Type",""), on_progress)
+    if os.getenv("RUNTIME_TOKEN_PROVIDER"):
+        from backend.identity import invoke_with_jwt
+        with runtime_trace(payload.get("conversationId",session_id)) as trace_headers:
+            with invoke_with_jwt(os.environ["RUNTIME_ARN"],session_id,data,accept,timeout,trace_headers) as response:
+                return read_runtime(response,response.headers.get("Content-Type",""),on_progress)
     client = boto3.client("bedrock-agentcore", config=Config(read_timeout=timeout, retries={"total_max_attempts": 1}))
     with runtime_trace(payload.get("conversationId",session_id)) as trace_headers:
         res = client.invoke_agent_runtime(agentRuntimeArn=os.environ["RUNTIME_ARN"],
@@ -272,7 +277,11 @@ class Api(JsonHandler):
                 return self.send_json(200,{"ok":True},{"Set-Cookie":f"{users.COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"})
             if path=="/api/users":
                 if not account["admin"]: return self.send_json(403,{"error":"需要管理员账号。"})
-                users.add_account(db,body["username"],body["password"])
+                if os.getenv("COGNITO_POOL_ID"):
+                    from backend import identity
+                    identity.add_account(db,body["username"],body["password"])
+                else:
+                    users.add_account(db,body["username"],body["password"])
                 db.commit()
                 return self.send_json(201,{"ok":True})
             if path=="/api/store":

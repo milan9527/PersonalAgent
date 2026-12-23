@@ -7,7 +7,7 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 ## 实现
 
 - **客户端**采用 Vite 和 JavaScript。Android 通过 WebView 打开同一工作区，支持从系统分享菜单发送文字和链接，以及选择和保存文件。登录页和侧栏可检查客户端更新。[网页代码](frontend/) · [共用模块](shared/)
-- **后端**采用 Python，在 ECS Fargate 上处理登录、任务队列、邮件和消息回调。对话通过 SSE 实时显示正文和工具进度，客户端刷新后可以重新连接正在执行的任务。[后端代码](backend/)
+- **后端**采用 Python，在 ECS Fargate 上处理 Cognito 登录、任务队列、邮件和消息回调。对话通过 SSE 实时显示正文和工具进度，客户端刷新后可以重新连接正在执行的任务。[后端代码](backend/)
 - **助理**在 AgentCore Runtime 内运行 DeepSeek Harness，由 Harness 恢复会话并调度工具，默认调用 Amazon Bedrock 上的 GPT-6.2 Sol。OpenTelemetry 将模型和工具调用追踪发送到 CloudWatch。[助理代码](harness/)
 
 在仓库根目录运行 `npm ci` 安装前端依赖。`npm run dev` 启动开发服务器，`npm test` 运行前端测试，`npm run build` 生成 `dist/index.html`。
@@ -17,6 +17,8 @@ PersonalAgent 是可部署在自己 AWS 账号中的中文个人助理。用户�
 [![PersonalAgent 的 AWS 架构。CloudFront 分发前端，ECS 调用 AgentCore Runtime，RDS、EFS 和 AgentCore Memory 分别保存业务数据、文件和长期记忆。](docs/architecture/personal-agent.png)](docs/architecture/personal-agent.svg)
 
 CloudFront 通过 OAC 读取私有 S3 中的前端资源。普通 API 请求经 API Gateway HTTP API 到达 ECS，实时对话通过启用响应流式传输的 REST API。两条路径共用 VPC Link 和内网 ALB。后台任务由 EventBridge Scheduler 调用 VPC 内的 Lambda，Lambda 通过 RDS 领取任务并调用 AgentCore Runtime。RDS for PostgreSQL 保存账号、会话索引和任务状态。Runtime 将 EFS 挂载到 `/mnt/personal`，保存个人文件及 Harness 会话历史。AgentCore Memory 按账号提取和检索长期记忆。部署脚本创建使用 PUBLIC 网络的 AgentCore Code Interpreter，Runtime 通过 `CODE_INTERPRETER_ID` 选择它来读取公开数据并运行代码。
+
+Cognito 验证登录凭据，RDS 保存账号 ID 与 Cognito `sub` 的映射。ECS 和后台 Lambda 使用各自的 AgentCore 工作负载身份，通过 AgentCore Identity 获取 Cognito 服务访问令牌。Runtime 校验令牌所属的 Cognito 客户端和调用权限。
 
 ## 功能
 
@@ -53,3 +55,5 @@ python deploy/aws.py --region us-east-1 --vpc-id "$VPC_ID" --private-tasks \
 行情接口的 Python 依赖由 Runtime 镜像安装。本地运行行情技能或 Harness 测试时，请使用 Python 3.12 并额外执行 `python -m pip install -r harness/stock-requirements.txt`。
 
 上面的命令预览部署目标。核对后在同一条命令末尾加上 `--apply` 即可部署或更新。完成后打开脚本输出的工作区地址，从部署区域的 Secrets Manager 读取初始管理员凭据（默认名称 `personal-dsh/owner`），登录「账号管理」创建用户。
+
+Cognito 用户池关闭自助注册。已有账号首次使用原密码登录时，由迁移 Lambda 校验旧凭据并关联 Cognito 账号。迁移沿用原 RDS 账号 ID，因此历史会话、文件、记忆和计划任务归属保持一致。

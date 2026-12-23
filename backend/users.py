@@ -17,6 +17,8 @@ from psycopg.types.json import Jsonb
 COOKIE = "__Host-personal_session"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(id uuid PRIMARY KEY, username text UNIQUE NOT NULL, password text NOT NULL, admin boolean NOT NULL DEFAULT false);
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS cognito_sub text;
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_cognito_sub ON accounts(cognito_sub) WHERE cognito_sub IS NOT NULL;
 CREATE TABLE IF NOT EXISTS brief_settings(actor uuid PRIMARY KEY REFERENCES accounts ON DELETE CASCADE,prefs jsonb NOT NULL,due timestamptz);
 CREATE INDEX IF NOT EXISTS brief_due ON brief_settings(due) WHERE due IS NOT NULL;
 CREATE TABLE IF NOT EXISTS daily_briefs(actor uuid REFERENCES accounts ON DELETE CASCADE,day date,value jsonb NOT NULL,PRIMARY KEY(actor,day));
@@ -79,10 +81,15 @@ def password_hash(password, salt=None):
     return salt + ":" + hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=2**15,r=8,p=1,maxmem=64*1024*1024).hex()
 
 
-def add_account(db, name, password, admin=False):
+def account_name(name, password):
     name = name.strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.@+-]{2,95}",name) or not 12 <= len(password) <= 256:
         raise ValueError("账号需 3 至 96 个英文字符，密码需 12 至 256 个字符。")
+    return name
+
+
+def add_account(db, name, password, admin=False):
+    name=account_name(name,password)
     db.execute("INSERT INTO accounts(id,username,password,admin) VALUES (%s,%s,%s,%s)",(uuid.uuid4(),name,password_hash(password),admin))
 
 
@@ -114,22 +121,39 @@ def actor(db,headers):
     return row
 
 
+def verify_password(db,name,password,*,unmigrated_only=False):
+    attempt=db.execute("""INSERT INTO attempts VALUES(%s,1,now()) ON CONFLICT(name) DO UPDATE SET
+      count=CASE WHEN attempts.since<now()-interval '10 minutes' THEN 1 ELSE attempts.count+1 END,
+      since=CASE WHEN attempts.since<now()-interval '10 minutes' THEN now() ELSE attempts.since END RETURNING count""",(name,)).fetchone()
+    if attempt["count"]>12:
+        return None
+    row=db.execute("SELECT id,password,cognito_sub FROM accounts WHERE username=%s",(name,)).fetchone()
+    stored=row["password"] if row and row["password"] else "00"*16+":"+"00"*64
+    valid=hmac.compare_digest(stored,password_hash(password,stored.split(":")[0]))
+    if not row or not valid or unmigrated_only and row["cognito_sub"]:
+        return None
+    db.execute("DELETE FROM attempts WHERE name=%s",(name,))
+    return row["id"]
+
+
+def new_session(db, actor):
+    token=secrets.token_urlsafe(32)
+    db.execute("DELETE FROM logins WHERE expires<=now()")
+    db.execute("INSERT INTO logins VALUES (%s,%s,now()+interval '7 days')",
+               (hashlib.sha256(token.encode()).hexdigest(),actor))
+    return token
+
+
 def login(name,password):
-    if not isinstance(name,str) or not isinstance(password,str) or len(name)>96 or len(password)>256: return None
+    if not isinstance(name,str) or not isinstance(password,str) or not 1<=len(name.strip())<=96 or not 1<=len(password)<=256:
+        return None
     name=name.strip().lower()
+    if os.getenv("COGNITO_POOL_ID"):
+        from backend import identity
+        return identity.login(name,password)
     with connect() as db:
-        attempt=db.execute("""INSERT INTO attempts VALUES(%s,1,now()) ON CONFLICT(name) DO UPDATE SET
-          count=CASE WHEN attempts.since<now()-interval '10 minutes' THEN 1 ELSE attempts.count+1 END,
-          since=CASE WHEN attempts.since<now()-interval '10 minutes' THEN now() ELSE attempts.since END RETURNING count""",(name,)).fetchone()
-        if attempt["count"]>12:return None
-        row=db.execute("SELECT id,password FROM accounts WHERE username=%s",(name,)).fetchone()
-        stored=row["password"] if row else "00"*16+":"+"00"*64
-        if not hmac.compare_digest(stored,password_hash(password,stored.split(":")[0])) or row is None:return None
-        token=secrets.token_urlsafe(32)
-        db.execute("DELETE FROM attempts WHERE name=%s",(name,))
-        db.execute("DELETE FROM logins WHERE expires<=now()")
-        db.execute("INSERT INTO logins VALUES (%s,%s,now()+interval '7 days')",(hashlib.sha256(token.encode()).hexdigest(),row["id"]))
-        return token
+        actor=verify_password(db,name,password,unmigrated_only=True)
+        return new_session(db,actor) if actor else None
 
 
 def conversation(db, actor_id, previous):

@@ -4,8 +4,10 @@ import time
 from botocore.exceptions import ClientError
 
 
-def provision(d, image, runtime, release, db_host, password_arn, subnets, task_sg):
+def provision(d, image, runtime, release, db_host, password_arn, subnets, task_sg, auth):
     from aws import lookup, policy, statement
+    from identity import workload
+
     name = d.name + "-routines"
     service = d.client("scheduler")
     function = d.client("lambda")
@@ -19,17 +21,22 @@ def provision(d, image, runtime, release, db_host, password_arn, subnets, task_s
     lookup(logs.create_log_group,["ResourceAlreadyExistsException"],logGroupName=group)
     logs.put_retention_policy(logGroupName=group,retentionInDays=14)
     mail = f"arn:{partition}:secretsmanager:{d.region}:{d.account}:secret:{d.name}/mail/*"
-    lambda_role = d.role("routine-worker","lambda.amazonaws.com",[
+    jwt_env, jwt_policy = workload(d,auth,"routine-worker")
+    existing = lookup(function.get_function,["ResourceNotFoundException"],FunctionName=name)
+    previous_env = existing["Configuration"].get("Environment",{}).get("Variables",{}) if existing else {}
+    legacy = previous_env.get("RUNTIME_ARN") if not previous_env.get("RUNTIME_TOKEN_PROVIDER") else None
+    legacy_grant = [statement(["bedrock-agentcore:InvokeAgentRuntime"],[legacy,legacy+"/runtime-endpoint/DEFAULT"])] if legacy else []
+    worker_rules = [
         statement(["ec2:CreateNetworkInterface","ec2:DescribeNetworkInterfaces","ec2:DescribeSubnets",
                    "ec2:DeleteNetworkInterface","ec2:AssignPrivateIpAddresses","ec2:UnassignPrivateIpAddresses"],"*"),
         statement(["logs:CreateLogStream","logs:PutLogEvents"],f"arn:{partition}:logs:{d.region}:{d.account}:log-group:{group}:*"),
-        statement(["bedrock-agentcore:InvokeAgentRuntime"],[runtime,runtime+"/runtime-endpoint/DEFAULT"]),
+        *jwt_policy,
         statement(["xray:PutTraceSegments"],"*"),
         statement(["secretsmanager:GetSecretValue"],[password_arn,mail]),
         statement(["secretsmanager:CreateSecret","secretsmanager:DescribeSecret","secretsmanager:RestoreSecret",
                    "secretsmanager:PutSecretValue"],mail),
-        statement(["scheduler:DeleteSchedule"],schedule_arn)],
-        trust_condition={})
+        statement(["scheduler:DeleteSchedule"],schedule_arn)]
+    lambda_role = d.role("routine-worker","lambda.amazonaws.com",worker_rules+legacy_grant,trust_condition={})
     execution_role = d.role("routine-scheduler","scheduler.amazonaws.com",[
         statement(["lambda:InvokeFunction"],arn)],
         trust_condition={"StringEquals":{"aws:SourceAccount":d.account},"ArnEquals":{"aws:SourceArn":schedule_group}})
@@ -38,10 +45,9 @@ def provision(d, image, runtime, release, db_host, password_arn, subnets, task_s
             "VpcConfig":{"SubnetIds":subnets,"SecurityGroupIds":[task_sg]},
             "ImageConfig":{"EntryPoint":["/usr/local/bin/python","-m","awslambdaric"],
                            "Command":["backend.routines.handle_event"],"WorkingDirectory":"/app"},
-            "Environment":{"Variables":{**env,"DB_HOST":db_host,"DB_APP_SECRET_ARN":password_arn,
+            "Environment":{"Variables":{**env,**jwt_env,"DB_HOST":db_host,"DB_APP_SECRET_ARN":password_arn,
                         "MAIL_SECRET_PREFIX":d.name+"/mail","RUNTIME_ARN":runtime,"RUNTIME_RELEASE":release,
                         "PYTHONUNBUFFERED":"1"}}}
-    existing=lookup(function.get_function,["ResourceNotFoundException"],FunctionName=name)
     if not existing:
         for attempt in range(10):
             try:
@@ -59,12 +65,14 @@ def provision(d, image, runtime, release, db_host, password_arn, subnets, task_s
         comparable={**current,"ImageConfig":current.get("ImageConfigResponse",{}).get("ImageConfig"),
             "VpcConfig":{k:sorted(current.get("VpcConfig",{}).get(k,[])) for k in config["VpcConfig"]}}
         ordered={**config,"VpcConfig":{k:sorted(v) for k,v in config["VpcConfig"].items()}}
-        if any(comparable.get(k)!=v for k,v in ordered.items()):
-            function.update_function_configuration(FunctionName=name,**config)
-            function.get_waiter("function_updated_v2").wait(FunctionName=name)
         if existing["Code"]["ImageUri"]!=image:
             function.update_function_code(FunctionName=name,ImageUri=image)
             function.get_waiter("function_updated_v2").wait(FunctionName=name)
+        if any(comparable.get(k)!=v for k,v in ordered.items()):
+            function.update_function_configuration(FunctionName=name,**config)
+            function.get_waiter("function_updated_v2").wait(FunctionName=name)
+    if legacy_grant:
+        d.iam.put_role_policy(RoleName=d.name+"-routine-worker",PolicyName="application",PolicyDocument=policy(*worker_rules))
     return env,[
         statement(["scheduler:CreateSchedule","scheduler:GetSchedule","scheduler:DeleteSchedule"],schedule_arn),
         statement(["iam:PassRole"],execution_role)|{"Condition":{"StringEquals":{"iam:PassedToService":"scheduler.amazonaws.com"}}},

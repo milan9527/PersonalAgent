@@ -221,8 +221,8 @@ class Deployment:
         return statement(["secretsmanager:CreateSecret","secretsmanager:GetSecretValue","secretsmanager:DeleteSecret"],
                          f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{self.name}/mcp/*")
 
-    def runtime(self, image, repository, provider):
-        control, name = self.control, self.name.replace("-", "_")
+    def runtime(self, image, repository, provider, auth):
+        control, name = self.control, self.name.replace("-", "_") + "_jwt"
         agent_arn = f"arn:aws:bedrock-agentcore:{self.region}:{self.account}"
         logs = f"arn:aws:logs:{self.region}:{self.account}:log-group:/aws/bedrock-agentcore/runtimes/*"
         workload_dir = agent_arn + ":workload-identity-directory/default"
@@ -274,6 +274,7 @@ class Deployment:
                 self.iam.put_role_policy(RoleName=self.name+"-runtime", PolicyName="model-rollout", PolicyDocument=policy(*previous))
         role = self.role("runtime", "bedrock-agentcore.amazonaws.com", role_rules)
         settings = {"roleArn": role, "agentRuntimeArtifact": {"containerConfiguration": {"containerUri": image}},
+                    "authorizerConfiguration":auth["authorizer"],
                     "networkConfiguration": {"networkMode": "VPC","networkModeConfig":{"subnets": self.args.runtime_subnets,"securityGroups":[storage["rt_sg"]]}}, "protocolConfiguration": {"serverProtocol": "HTTP"},
                     "filesystemConfigurations": [{"efsAccessPoint": {"mountPath": "/mnt/personal","accessPointArn":storage["ap"]}}],
                     "environmentVariables": {"PERSONAL_ASSISTANT_HOME": "/mnt/personal","MEMORY_ID":storage["memory"],"KNOWLEDGE_GATEWAY_URL":storage["knowledge_url"],"ENABLE_BROWSER":"1",
@@ -380,7 +381,9 @@ class Deployment:
             self.ecs.deregister_task_definition(taskDefinition=task)
             self.ecs.delete_task_definitions(taskDefinitions=[task])
 
-    def api(self, image, repository, runtime, tg, sg, configured):
+    def api(self, image, repository, runtime, tg, sg, configured, auth):
+        import identity
+
         sm, logs = self.client("secretsmanager"), self.client("logs")
         def secret(name, value):
             existing=lookup(sm.describe_secret,["ResourceNotFoundException"],SecretId=name)
@@ -406,21 +409,28 @@ class Deployment:
         self.migrate_database(image,exec_role,db["Endpoint"]["Address"],{
             "DB_APP_PASSWORD":password["ARN"],"DB_BOOTSTRAP":master,"OWNER_LOGIN":owner["ARN"]},net)
         release = self.control.get_agent_runtime_endpoint(agentRuntimeId=runtime.rsplit("/",1)[-1], endpointName="DEFAULT")["liveVersion"]
-        timer_env, timer_policy = timers.provision(self,image,runtime,release,db["Endpoint"]["Address"],password["ARN"],self.args.runtime_subnets,sg)
-        task_role = self.role("api", "ecs-tasks.amazonaws.com", [
+        identity.migration(self,auth,image,db["Endpoint"]["Address"],password["ARN"],self.args.runtime_subnets,sg)
+        jwt_env, jwt_policy = identity.workload(self,auth,"api")
+        jwt_env.update(identity.login_environment(self,auth))
+        timer_env, timer_policy = timers.provision(self,image,runtime,release,db["Endpoint"]["Address"],password["ARN"],self.args.runtime_subnets,sg,auth)
+        task_rules = [
             statement(["bedrock:ListFoundationModels","bedrock:ListInferenceProfiles"],"*"),
             statement(["xray:PutTraceSegments"],"*"),
             statement(["secretsmanager:GetSecretValue","secretsmanager:PutSecretValue"],channel_secrets),
-            statement(["bedrock-agentcore:InvokeAgentRuntime"], [runtime, runtime + "/runtime-endpoint/DEFAULT"]),
+            identity.api_permissions(auth),
             statement(["secretsmanager:CreateSecret","secretsmanager:PutSecretValue","secretsmanager:GetSecretValue","secretsmanager:DeleteSecret","secretsmanager:RestoreSecret","secretsmanager:DescribeSecret"],f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{self.name}/mail/*"),
-            *timer_policy])
+            *jwt_policy, *timer_policy]
+        old_role = lookup(self.iam.get_role_policy,["NoSuchEntity"],RoleName=self.name+"-api",PolicyName="application")
+        legacy_grants = [rule for rule in old_role["PolicyDocument"]["Statement"]
+                         if "bedrock-agentcore:InvokeAgentRuntime" in rule["Action"]] if old_role else []
+        task_role = self.role("api", "ecs-tasks.amazonaws.com", task_rules+legacy_grants)
         container = {"name": "api", "image": image, "essential": True, "stopTimeout":120, "portMappings": [{"containerPort": 8081, "protocol": "tcp"}],
                      "secrets": [{"name": "DB_APP_PASSWORD", "valueFrom": password["ARN"]}],
                      "environment": [{"name": "RUNTIME_ARN", "value": runtime}, {"name":"RUNTIME_RELEASE","value":release},
                                      {"name":"CHAT_MODEL_PROVIDER","value":"external" if configured else "bedrock"},
                                      {"name":"BEDROCK_MODEL","value":self.args.bedrock_model},
                                      {"name":"CHANNEL_SECRET_PREFIX","value":self.name+"/channels"},{"name":"DB_HOST","value":db["Endpoint"]["Address"]},{"name":"MAIL_SECRET_PREFIX","value":self.name+"/mail"},
-                                     *[{"name":k,"value":v} for k,v in timer_env.items()]],
+                                     *[{"name":k,"value":v} for k,v in (timer_env|jwt_env).items()]],
                      "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": group,
                      "awslogs-region": self.region, "awslogs-stream-prefix": "api"}}}
         spec = dict(family=self.name, cpu="256", memory="512", executionRoleArn=exec_role, taskRoleArn=task_role,
@@ -442,6 +452,8 @@ class Deployment:
                 desiredCount=1, launchType="FARGATE", networkConfiguration=net,
                 loadBalancers=[{"targetGroupArn": tg, "containerName": "api", "containerPort": 8081}])
         self.ecs.get_waiter("services_stable").wait(cluster=self.name, services=[self.name])
+        if legacy_grants:
+            self.iam.put_role_policy(RoleName=self.name+"-api",PolicyName="application",PolicyDocument=policy(*task_rules))
         timers.migrate(self,spec,net)
 
     def website(self, alb):
@@ -525,6 +537,8 @@ class Deployment:
         return "https://" + (domain or (aliases[0] if aliases else dist["DomainName"]))
 
     def run(self):
+        import identity
+
         self.network()
         print(f"Target: account {self.account}, {self.region}, VPC {self.vpc}, prefix {self.name}", flush=True)
         print("Private S3 + CloudFront OAC | /api/* via API Gateway VPC Link → internal ALB → Fargate → AgentCore Runtime", flush=True)
@@ -538,13 +552,14 @@ class Deployment:
         rt_image, rt_repo = self.image("runtime", "harness/Dockerfile", [
             "requirements.txt","harness/stock-requirements.txt","harness/stock_skill.py","harness/mcp_connections.py","harness/subagents.py","harness/registry.py","harness/capabilities.json", "harness/extensions.py", "harness/telemetry.py", "harness/aws-mcp-tools.json",
             *[str(p.relative_to(ROOT)) for p in sorted((ROOT/"harness/skills").rglob("*")) if p.is_file()], "harness/web.py","harness/search.py","harness/bedrock.py","harness/skill_routing.py","harness/personal.py","harness/documents.py","harness/projects.py","harness/agent.py", "harness/runtime.py", "harness/calendar-tools.mjs", "shared/event.js", "package.json", "shared/bedrock_models.py", "shared/http_json.py"])
-        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/routines.py","backend/notifications.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
-        runtime = self.runtime(rt_image, rt_repo, provider)
+        api_image, api_repo = self.image("api", "backend/Dockerfile", ["backend/api.py","backend/routines.py","backend/notifications.py","backend/identity.py","backend/channels.py","backend/conversations.py","backend/mail.py","backend/microsoft.py","backend/briefs.py","backend/goals.py","backend/users.py", "shared/bedrock_models.py", "shared/http_json.py"])
+        auth = identity.prepare(self)
+        runtime = self.runtime(rt_image, rt_repo, provider, auth)
         self.transaction_search()
-        self.trace_delivery(runtime, self.name+"-runtime")
+        self.trace_delivery(runtime, self.name+"-runtime-jwt")
         self.trace_delivery(runtime.split(":runtime/")[0]+":memory/"+self.storage["memory"], self.name+"-memory")
         alb, group, sg = self.load_balancer()
-        self.api(api_image, api_repo, runtime, group, sg, bool(provider))
+        self.api(api_image, api_repo, runtime, group, sg, bool(provider), auth)
         lookup(self.iam.delete_role_policy, ["NoSuchEntity"], RoleName=self.name+"-runtime", PolicyName="model-rollout")
         url = self.website(alb)
         print(f"App: {url}\nRegion: {self.region}\nOwner login secret: {self.name}/owner")
