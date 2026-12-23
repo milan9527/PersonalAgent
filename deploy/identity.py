@@ -65,6 +65,7 @@ def prepare(d):
                 "clientAuthenticationMethod":"CLIENT_SECRET_BASIC"}},tags={"Application":d.name})
     return {"pool":pool_id, "pool_arn":pool["Arn"], "pool_settings":pool_settings, "login":login["ClientId"],
             "scope":scope,"provider_name":provider_name,"provider_arn":provider["credentialProviderArn"],
+            "provider_secret_arn":provider["clientSecretArn"]["secretArn"],
             "authorizer":{"customJWTAuthorizer":{"discoveryUrl":issuer+"/.well-known/openid-configuration",
                             "allowedClients":[machine["ClientId"]],"allowedScopes":[scope]}}}
 
@@ -82,7 +83,8 @@ def workload(d, config, suffix):
     return {"RUNTIME_WORKLOAD_NAME":name, "RUNTIME_TOKEN_PROVIDER":config["provider_name"],
             "RUNTIME_TOKEN_SCOPE":config["scope"]}, [
         statement(["bedrock-agentcore:GetWorkloadAccessToken"],[directory,arn]),
-        statement(["bedrock-agentcore:GetResourceOauth2Token"],[directory,arn,vault,config["provider_arn"]])]
+        statement(["bedrock-agentcore:GetResourceOauth2Token"],[directory,arn,vault,config["provider_arn"]]),
+        statement(["secretsmanager:GetSecretValue"],config["provider_secret_arn"])]
 
 
 def migration(d, config, image, db_host, password_arn, subnets, task_sg):
